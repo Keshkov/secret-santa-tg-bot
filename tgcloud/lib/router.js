@@ -9,6 +9,8 @@ const groupChat=c=>c&&["group","supergroup"].includes(c.type)&&validGroup(c.id);
 const command=t=>(t||"").trim().split(/\s+/)[0].split("@")[0].toLowerCase();
 const titleOf=s=>String(s||"").replace(/[\r\n]/g," ").trim().slice(0,100);
 const keyboard=rows=>({inline_keyboard:rows});
+const helpKeyboard=()=>({keyboard:[[{text:"❔ Помощь"}]],resize_keyboard:true,is_persistent:true});
+const HELP="❔ Помощь Тайного Санты\n\nВ группе:\n/santa — начать голосование за бюджет (организатор; /santa 1500 добавляет вариант или обновляет текущую панель).\n/close — завершить набор и подтвердить жеребьёвку (организатор, минимум 3 участника).\n/status — ход игры.\n/del — сброс игры, только организатор и с подтверждением.\n/help — помощь. Сообщения с командами в группе автоматически удаляются, если у бота есть права.\n\nВ личном чате бота:\n/start — открыть бота или войти по ссылке из группы.\n/groups — выбрать игру, если их несколько.\n/menu — личное меню текущей игры.\n/mine — узнать своего получателя после жеребьёвки.\n/cancel — отменить участие до жеребьёвки.\n/newcode — запросить новый код получения, если подарок уже отправлен.\n/help — эта справка.\n\nКак играть:\n1. В группе нажмите «Стать Тайным Сантой», пришлите ссылку на ПВЗ Ozon или Wildberries.\n2. После жеребьёвки откройте «Кого дарю», закажите подарок и передайте код через бота.\n3. Получив подарок, отметьте получение. Кто ваш Санта — остаётся тайной.";
 export function makeRouter({api,kv,enqueue,random=Math.random}){
  const get=k=>kv.get(k,{consistent:true});
  const legacy=()=>get(LEGACY);
@@ -133,6 +135,11 @@ export function makeRouter({api,kv,enqueue,random=Math.random}){
   if(!cursor){const old=await legacy();if(old?.members?.[uid]&&!old.cancelled&&!seen.has(old.id)){found.push({key:LEGACY,game:old,group:old.group});}}
   return {found,cursor:page.cursor||null};
  }
+ async function installHelpKeyboard(uid){
+  const k="santa:helpKeyboard:"+uid;
+  try{if(!await kv.add(k,{installed:true}))return;await api.sendMessage({chat_id:uid,text:"Кнопка «Помощь» доступна в нижнем меню.",reply_markup:helpKeyboard()});}catch{/* /help always reoffers the keyboard; no automatic retry */}
+ }
+ async function help(uid){return api.sendMessage({chat_id:uid,text:HELP+"\n\nВернуться в личное меню: /menu.",reply_markup:helpKeyboard()});}
  async function listGames(uid,more=false){
   let cursor=null;
   if(more)cursor=await get("santa:groupsCursor:"+uid);
@@ -175,6 +182,8 @@ export function makeRouter({api,kv,enqueue,random=Math.random}){
   }
   const u=m.from;if(m.chat.type!=="private"||!validUser(u?.id)||u.is_bot||m.chat.id!==u.id)return;
   const uid=u.id,c=command(m.text);
+  if(c==="/help"||String(m.text||"").trim()==="❔ Помощь")return help(uid);
+  if(["/start","/menu","/groups"].includes(c))await installHelpKeyboard(uid);
   if(c==="/groups")return listGames(uid);
   const arg=c==="/start"?(m.text||"").trim().split(/\s+/)[1]:null;
   if(arg?.startsWith("santa_")){
