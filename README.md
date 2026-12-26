@@ -1,5 +1,7 @@
 # 🎅 Secret Santa Telegram Bot
 
+**🎅 Готовый бот:** [@Secret_Santasbot](https://t.me/Secret_Santasbot) — откройте в Telegram и добавьте в свою группу.
+
 Telegram Secret Santa bot with group budget voting, anonymous gift matching, Ozon & Wildberries pickup codes, private reminders, and independent games across multiple groups. Powered by Telegram Serverless.
 
 ![Тайный Санта — дарим подарки, храним интригу](assets/secret-santa-description-640x360.png)
