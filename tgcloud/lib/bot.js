@@ -1,0 +1,410 @@
+import {createVoting} from "./voting.js";
+import {createExperience,homeKey,ordered,progressText} from "./experience.js";
+import {MAX_MEMBERS,OWNER_ID,nameOf,pickupLink,marketplaceForLink,shuffledCycle,display,participant,freshGame} from "./game.js";
+const KEY="santa:game";
+const clone=x=>JSON.parse(JSON.stringify(x));
+const idOf=x=>String(x);
+const button=(text,callback_data)=>({text,callback_data});
+const keyboard=(...rows)=>({inline_keyboard:rows});
+const commandOf=t=>(t||"").trim().split(/\s+/)[0].split("@")[0].toLowerCase();
+const isGroup=m=>m.chat.type==="group"||m.chat.type==="supergroup";
+const GROUP_COMMANDS=["/santa","/start","/close","/status","/help","/del"];
+export function makeBot({api,kv,enqueue,random=Math.random,owner=OWNER_ID}) {
+  const get=()=>kv.get(KEY,{consistent:true});
+  async function mutate(fn) {
+    for(let i=0;i<5;i++){
+      const before=await get();
+      const after=fn(before===null?null:clone(before));
+      if(!after) return null;
+      after.revision=(before?.revision||0)+1;
+      const r=await kv.compareAndSwap(KEY,before,after);
+      if(r.ok) return after;
+    }
+    throw Error("concurrent update");
+  }
+  async function say(chat_id,text,reply_markup) {
+    return api.sendMessage({chat_id,text,...(reply_markup?{reply_markup}:{}),link_preview_options:{is_disabled:true}});
+  }
+  async function isMember(group,uid,admin=false) {
+    try{
+      const m=await api.getChatMember({chat_id:group,user_id:uid});
+      return admin?["creator","administrator"].includes(m.status):["creator","administrator","member"].includes(m.status)||(m.status==="restricted"&&m.is_member===true);
+    }catch{return false;}
+  }
+  const adminReady=m=>m?.status==="administrator"&&m.can_delete_messages!==false&&m.can_pin_messages!==false;
+  async function botReady(group){
+    try{const me=await api.getMe();return adminReady(await api.getChatMember({chat_id:group,user_id:me.id}));}catch{return false;}
+  }
+  async function askAdmin(group){
+    const key="santa:adminNotice:"+group;
+    if(await kv.get(key,{consistent:true}))return null;
+    const notice=await say(group,"🎄 Привет! Я Тайный Санта.\n\n🎁 Помогу вам выбрать бюджет, провести анонимную жеребьёвку, обменяться подарками через Ozon и Wildberries и получать напоминания.\n\n🎅 Чтобы начать игру, назначьте меня администратором с правами закрепления и удаления сообщений. Тогда голосование откроется автоматически.");
+    if(Number.isInteger(notice?.message_id))await kv.set(key,{group,mid:notice.message_id},{ttl:86400});
+    return notice;
+  }
+  async function clearAdminNotice(group){
+    const g=await get();
+    const protectedIds=g?.group===group?[g.panel,g.pollMessage]:[];
+    const keys=["santa:adminNotice:"+group,"santa:pendingStart:"+group];
+    // Service receipts intentionally survive temporary lack of permission.
+    if(typeof kv.list==="function")try{
+      const page=await kv.list({prefix:"santa:cleanup:"+group+":",limit:100});
+      for(const key of page.keys||[])keys.push(key);
+    }catch{}
+    for(const key of keys){
+      const item=await kv.get(key,{consistent:true});
+      if(item?.group!==group||!Number.isInteger(item.mid)||protectedIds.includes(item.mid))continue;
+      try{await api.deleteMessage({chat_id:group,message_id:item.mid});await kv.delete(key);}
+      catch(e){if(e?.code===400&&String(e?.description||"").toLowerCase().includes("message to delete not found"))await kv.delete(key);}
+    }
+  }
+  async function joinButton(g) {
+    const me=await api.getMe();
+    return keyboard([{text:"🎅 Стать Тайным Сантой",url:"https://t.me/"+me.username+"?start=santa_"+g.id}]);
+  }
+  async function welcome(group){return voting.welcome(group);}
+  async function panelData(g) {
+    const n=Object.keys(g.members).length;
+    let count=String(n);
+    try{const total=await api.getChatMemberCount({chat_id:g.group}); if(Number.isInteger(total)&&total>=1)count=n+"/"+Math.max(n,total-1);}catch{}
+    if(g.cancelled)return {text:"🎄 Тайный Санта\n\nНабор сброшен. Для новой игры выбери бюджет.",reply_markup:keyboard()};
+    if(g.phase==="open")return {text:"🎄 Тайный Санта\n\nБюджет подарка: "+g.budget+" ₽ (ориентир).\nЖеребьёвка анонимная: только ты узнаешь, кому даришь.\n\nНажми кнопку, открой бота и пришли ссылку на свой ПВЗ Ozon или Wildberries.\nУчастников: "+count,reply_markup:await joinButton(g)};
+    return {text:"🎄 Тайный Санта\n\nБюджет подарка: "+g.budget+" ₽.\n"+(g.phase==="finished"?"🎉 Все подарки получены!":(g.autoDraw?"🎁 Все участники зарегистрировались. Жеребьёвка завершена автоматически.":"🎁 Жеребьёвка завершена.")+" Каждый участник получит назначение в личку.")+"\n\n"+progressText(g),reply_markup:keyboard()};
+  }
+  async function groupPanel(g,existingMessage=null) {
+    // When a picker starts a game the greeting becomes the registration panel.
+    // The existing group ID is immutable. No attempt to find or delete unrelated messages.
+    const current=await get();
+    if(!current||current.id!==g.id||current.phase!=="open")return null;
+    if(current.panel){await syncPanel({game:g.id});if(current.oldPollMessage)await voting.cleanupPoll(current);return {message_id:current.panel};}
+    // CAS claim prevents two concurrent launch commands creating multiple panels.
+    const claimed=await mutate(x=>{
+      if(x?.id!==g.id||x.phase!=="open"||x.panel||x.panelClaim)return null;
+      x.panelClaim=Date.now();return x;
+    });
+    if(!claimed)return null;
+    let result=null,mid=existingMessage;
+    try{
+      const data=await panelData(claimed);
+      if(mid){await api.editMessageText({chat_id:g.group,message_id:mid,...data,link_preview_options:{is_disabled:true}});result={message_id:mid};}
+      else {result=await say(g.group,data.text,data.reply_markup);mid=result.message_id;}
+      if(!Number.isInteger(mid))throw Error("missing panel message");
+      await mutate(x=>{if(x?.id!==g.id||x.panel)return null;x.panel=mid;delete x.panelClaim;return x;});
+      try{await api.pinChatMessage({chat_id:g.group,message_id:mid,disable_notification:true});}catch{}
+      await syncPanel({game:g.id}); if(current.oldPollMessage)await voting.cleanupPoll(current);
+      return result;
+    }catch{
+      // Do not retry an uncertain send automatically. Organizer may explicitly retry later.
+      await mutate(x=>{if(x?.id!==g.id||x.panel)return null;delete x.panelClaim;return x;});
+      throw Error("panel delivery not confirmed");
+    }
+  }
+  async function syncPanel({game,attempt=0}) {
+    const g=await get();
+    if(!g||g.id!==game||!g.panel)return;
+    const data=await panelData(g);
+    try{await api.editMessageText({chat_id:g.group,message_id:g.panel,...data,link_preview_options:{is_disabled:true}});}
+    catch(e){
+      if(!String(e?.description||"").toLowerCase().includes("message is not modified")){
+        const wait=e?.parameters?.retry_after;
+        if(attempt<5&&Number.isInteger(wait)&&wait>0&&wait<=86400)try{await enqueue("syncPanel",{game,attempt:attempt+1},{delay:wait});}catch{}
+      }
+    }
+    const now=await get();
+    // If a concurrent registration finished while editing, converge to the newest state.
+    if(now?.id===g.id&&now.revision!==g.revision&&attempt<5)try{await enqueue("syncPanel",{game,attempt:attempt+1},{delay:2});}catch{}
+  }
+  async function mine(g,uid) {
+    if(!g||g.phase!=="drawn"||!g.members[uid])return say(uid,"Жеребьёвка ещё не завершена или ты не участвуешь.");
+    const p=g.members[g.links[uid]];
+    if(!p) return say(uid,"Получатель не найден. Обратись к организатору.");
+    let text=(g.groupTitle?"🎄 "+g.groupTitle+"\n\n":"")+"🎁 Твой получатель: "+display(p)+"\nПВЗ "+(marketplaceForLink(p.link)||"маркетплейса")+": "+p.link+"\nБюджет: "+g.budget+" ₽.\n\nЗакажи и оплати подарок на этот ПВЗ. Когда заказ готов к выдаче, нажми кнопку и пришли только штрихкод/QR-код или код получения именно этого подарка. Не пересылай общий код, если он позволяет получить другие твои заказы.";
+    if(p.wish)text+="\n\n💭 Пожелания: "+p.wish; const rows=[];if(!ordered(g,uid))rows.push([button("🛍 Подарок заказан","ordered:"+g.id)]);rows.push([button("📦 Отправить штрихкод","code:"+g.id)],[homeKey(g)]);await say(uid,text,keyboard(...rows));
+    await mutate(x=>{if(x?.id!==g.id||x.phase!=="drawn")return null;x.notified[uid]=true;return x;});
+  }
+  async function roster(g) {
+    const members=Object.values(g.members); let count=String(members.length);try{const total=await api.getChatMemberCount({chat_id:g.group});if(Number.isInteger(total)&&total>=1)count=members.length+"/"+Math.max(members.length,total-1);}catch{}
+    return "👥 Регистрация: "+count+"\n"+(members.length?members.map((p,i)=>(i+1)+". "+display(p)).join("\n"):"Пока никого.")+"\n\nОрганизатор: "+(g.members[g.owner]?"участвует":"ещё не зарегистрировался")+(g.phase==="drawn"?"\n"+progressText(g):"");
+  }
+  async function publishGroupPanel(g) { return groupPanel(g); }
+  async function startJoin(g,u) {
+    if(!g||g.phase!=="open")return say(u.id,"Набор завершён. Если ты зарегистрирован, используй /mine.");
+    if(!await isMember(g.group,u.id))return say(u.id,"Участвовать могут только участники группы. Попроси администратора проверить доступ бота.");
+    await kv.set("santa:join:"+u.id,{game:g.id},{ttl:1800});
+    return say(u.id,"🎅 Привет, "+nameOf(u)+"!\nБюджет: "+g.budget+" ₽.\nПришли ссылку на свой пункт выдачи Ozon или Wildberries. Если хочешь, сначала добавь пожелания к подарку. Их увидит только твой Санта.",keyboard([button("✍️ Добавить пожелания","wish:"+g.id)]));
+  }
+  async function groupMessage(m,g) {
+    if(!m.from||m.from.is_bot)return;
+    const c=commandOf(m.text);
+    if(!GROUP_COMMANDS.includes(c))return;
+    if(c==="/help")return say(m.chat.id,"🎅 /santa — голосование за бюджет\n/santa 1500 — добавить вариант бюджета\n/close — закончить набор и разыграть\n/status — ход игры\n/del — сбросить игру (организатор)");
+    if(c==="/status"){
+      if(!await isMember(m.chat.id,m.from.id))return;
+      if(!g||g.group!==m.chat.id||g.cancelled)return say(m.chat.id,"Активной игры нет.");if(g.phase==="voting"){const d=await voting.data(g);return say(m.chat.id,d.text);}
+      return say(m.chat.id,await roster(g));
+    }
+    if(m.from.id!==owner||!await isMember(m.chat.id,m.from.id,true)){ if(c==="/start"&&g?.group===m.chat.id&&g.phase!=="finished"&&await isMember(m.chat.id,m.from.id,true)&&await botReady(m.chat.id)){await clearAdminNotice(m.chat.id);return;} return say(m.chat.id,"Управлять игрой может организатор (администратор группы).");}
+    if(c==="/santa"||c==="/start"){ if(!await botReady(m.chat.id))return askAdmin(m.chat.id); await clearAdminNotice(m.chat.id);
+      if(g&&g.phase!=="finished"){
+        if(g.group!==m.chat.id)return say(m.chat.id,"У бота уже есть активная игра в другой группе.");
+        if(g.phase==="drawn")return say(m.chat.id,"Жеребьёвка уже состоялась. Назначения сохранены. /status");if(g.phase==="voting")return voting.publish(g);
+        return publishGroupPanel(g,m);
+      }
+      const parts=c==="/start"?["/santa"]:m.text.trim().split(/\s+/);
+      const custom=parts.length===2?Number(parts[1]):null;
+      if(parts.length>2||(parts.length===2&&(!Number.isInteger(custom)||custom<1||custom>100000)))return say(m.chat.id,"Укажи /santa или /santa 1500 для дополнительного варианта.");
+      const result=await voting.start(m.chat.id,m.from.id,custom);
+      if(!result)return say(m.chat.id,"Голосование уже начато. /status");
+      return result;
+    }
+    if(!g||g.group!==m.chat.id)return say(m.chat.id,"Сначала /santa.");
+    if(c==="/del"){
+      if(g.cancelled||g.phase==="finished")return say(m.chat.id,"Активной игры нет.");
+      if(Object.keys(g.codeSending||{}).length)return say(m.chat.id,"Идёт передача кода. Дождись завершения перед сбросом.");
+      const warning=g.phase==="drawn"?"\n⚠️ Жеребьёвка уже состоялась. Передано кодов: "+Object.keys(g.sent).length+", получено подарков: "+Object.keys(g.received).length+". Сброс не отменяет заказы или уже переданные коды.":"";
+      return say(m.chat.id,(g.phase==="voting"?"Сбросить голосование за бюджет?":"Сбросить набор и всех "+Object.keys(g.members).length+" участников?")+warning+"\nСтарые назначения и кнопки перестанут действовать.",keyboard([button("🗑 Подтвердить сброс","reset:"+g.id+":"+g.revision),button("Отмена","resetcancel:"+g.id)]));
+    }
+    if(g.phase==="voting")return say(m.chat.id,"Сначала завершите голосование за бюджет.");if(g.phase!=="open")return say(m.chat.id,"Набор уже завершён. Жеребьёвка не повторяется.\n"+await roster(g));
+    if(!g.members[g.owner])return say(m.chat.id,"Организатор тоже участвует: нажми кнопку регистрации и укажи свой ПВЗ.");
+    if(Object.keys(g.members).length<3)return say(m.chat.id,"Для жеребьёвки нужно минимум 3 участника.");
+    return say(m.chat.id,"Завершить набор и провести жеребьёвку для "+Object.keys(g.members).length+" участников? Повторно перерисовать пары нельзя.",keyboard([button("🎲 Закрыть набор и разыграть","draw:"+g.id+":"+g.revision)]));
+  }
+  async function commitDraw(g,automatic=false) {
+    return mutate(x=>{
+      if(x?.id!==g.id||x.phase!=="open"||x.revision!==g.revision||!x.members[x.owner]||Object.keys(x.members).length<3)return null;
+      x.links=shuffledCycle(Object.values(x.members).map(p=>p.id),random);x.phase="drawn";x.autoDraw=automatic;return x;
+    });
+  }
+  async function afterDraw(actual) {
+    try{await enqueue("notifyDraw",{game:actual.id,cursor:0});}catch{/* /mine remains available */}
+    if(actual.panel){await syncPanel({game:actual.id});return;}
+    return say(actual.group,(actual.autoDraw?"🎁 Все участники зарегистрировались. Жеребьёвка завершена автоматически!":"🎁 Жеребьёвка завершена!")+" Каждый получит назначение в личку. Если сообщение не пришло, открой бота и нажми /mine. Общий прогресс — /status.");
+  }
+  async function fullCount(g) {
+    if(!g||g.phase!=="open"||!g.members[g.owner])return false;
+    const n=Object.keys(g.members).length;
+    if(n<3)return false;
+    try{const total=await api.getChatMemberCount({chat_id:g.group});return Number.isInteger(total)&&total===n+1;}catch{return false;}
+  }
+  async function autoDraw({game}) {
+    const g=await get();
+    if(g?.id!==game||!await fullCount(g))return;
+    // Count includes the bot. Every registered person must still be a group member.
+    // Other bots or unavailable membership checks make automatic draw fail closed.
+    if(!await isMember(g.group,g.owner,true))return;
+    for(const p of Object.values(g.members)){if(!await isMember(g.group,p.id))return;}
+    if(!await fullCount(g))return;
+    const actual=await commitDraw(g,true);
+    if(actual)await afterDraw(actual);
+  }
+  async function maybeAutoDraw(g) {
+    if(await fullCount(g))try{await enqueue("autoDraw",{game:g.id});}catch{/* manual /close remains available */}
+  }
+  async function requestNewCode(g,uid) {
+    if(!g||g.phase!=="drawn"||!g.members[uid])return "Сейчас нет активного подарка.";
+    const giver=Number(Object.keys(g.links).find(k=>String(g.links[k])===String(uid)));
+    if(!giver||giver===uid||!g.members[giver]||!g.sent[giver])return "Код получения ещё не доставлен.";
+    if(g.received[uid])return "Получение подарка уже подтверждено.";
+    const now=Date.now();
+    const requested=await mutate(x=>{
+      if(x?.id!==g.id||x.phase!=="drawn"||x.links[giver]!==uid||!x.sent[giver]||x.received[uid])return null;
+      const previous=x.codeRequests?.[uid];
+      if(previous&&now-previous.at<120000)return null;
+      x.codeRequests=x.codeRequests||{};x.codeRequests[uid]={at:now,fulfilled:false};return x;
+    });
+    if(!requested)return "Запрос уже отправлен недавно или игра изменилась. Подожди немного.";
+    try{
+      await say(giver,"🔄 Получатель твоего подарка просит новый код получения. Вероятно, предыдущий устарел. Открой заказ, проверь действующий код и отправь его через бота.",keyboard([button("📦 Отправить новый код","code:"+g.id)]));
+    }catch{
+      return "Не удалось подтвердить отправку запроса. Попробуй через 2 минуты.";
+    }
+    return "✅ Запрос отправлен твоему Тайному Санте. Как только он пришлёт новый код, бот передаст его тебе.";
+  }
+  async function callback(q) {
+    const u=q.from;if(!u||u.is_bot)return;
+    const reply=async text=>{try{await api.answerCallbackQuery({callback_query_id:q.id,text});}catch{}};
+    const [action,gameId,arg]=String(q.data||"").split(":");
+    const g=await get();
+    if(await voting.handle(q,g,action,gameId,arg,reply))return;
+    if(!g||g.id!==gameId){await reply("Игра уже неактуальна");return;}
+    if(action==="reset"||action==="resetcancel"){
+      if(q.message?.chat?.id!==g.group||u.id!==g.owner||u.id!==owner||!await isMember(g.group,u.id,true)){await reply("Только организатор");return;}
+      if(action==="resetcancel"){await reply("Отменено");try{await api.deleteMessage({chat_id:g.group,message_id:q.message.message_id});}catch{}return;}
+      if(g.phase==="finished"||String(g.revision)!==arg){await reply("Игра изменилась. Повтори /del");return;}
+      const done=await mutate(x=>{
+        if(x?.id!==g.id||x.phase==="finished"||String(x.revision)!==arg||Object.keys(x.codeSending||{}).length)return null;
+        x.phase="finished";x.cancelled=true;x.members={};x.links={};x.notified={};x.sent={};x.received={};delete x.codeSending;delete x.codeRequests;delete x.ordered;delete x.thanks;delete x.thanksGroup;delete x.thankTo;delete x.thankUntil;delete x.reminders;delete x.reminderMuted;delete x.panelClaim;delete x.votes;delete x.options;delete x.pollClaim;return x;
+      });
+      if(!done){await reply("Состояние изменилось. Повтори /del");return;}
+      await reply("Набор сброшен");
+      if(done.panel){await syncPanel({game:g.id});try{await api.unpinChatMessage({chat_id:g.group,message_id:done.panel});}catch{}} if(done.pollMessage)await voting.cleanupPoll(done,"pollMessage");
+      try{await api.deleteMessage({chat_id:g.group,message_id:q.message.message_id});}catch{}
+      return voting.start(g.group,u.id);
+    }
+    if(action==="draw"){
+      if(q.message?.chat?.id!==g.group||u.id!==g.owner||u.id!==owner||!await isMember(g.group,u.id,true)){await reply("Только организатор");return;}
+      if(g.phase!=="open"){await reply("Жеребьёвка уже состоялась");return;} if(String(g.revision)!==arg){await reply("Список изменился. Повтори /close");return;}
+      const actual=await commitDraw(g,false);
+      if(!actual){await reply("Набор изменился или уже завершён");return;}
+      await reply("Готово!");try{await api.deleteMessage({chat_id:g.group,message_id:q.message.message_id});}catch{}
+      return afterDraw(actual);
+    }
+    if(q.message?.chat?.type==="private"&&q.message.chat.id===u.id&&await experience.privateAction(g,u,action,reply))return;
+    if(q.message?.chat?.type!=="private"||q.message.chat.id!==u.id||g.phase!=="drawn"||!g.members[u.id]){await reply("Недоступно");return;}
+    if(action==="newcode"){const result=await requestNewCode(g,u.id);await reply(result);return;}
+    if(action==="code"){
+      await kv.set("santa:code:"+u.id,{game:g.id},{ttl:1800});
+      await reply("Готово");
+      return say(u.id,(g.groupTitle?"🎄 "+g.groupTitle+"\n":"")+"Получатель: "+display(g.members[g.links[u.id]])+"\n\nПришли фото штрихкода или QR-кода "+(marketplaceForLink(g.members[g.links[u.id]]?.link)||"маркетплейса")+" либо цифровой код выдачи. Только код получения подарка, не общий код для других заказов, не пароль, не код входа и не данные карты. Код может обновляться — при необходимости пришли новый. Перед передачей потребуется подтверждение.");
+    }
+    if(action==="received"){
+      const giver=Object.keys(g.links).find(k=>String(g.links[k])===String(u.id));
+      if(!giver||!g.sent[giver]){await reply("Код получения ещё не доставлен");return;}
+      const updated=await mutate(x=>{if(x?.id!==g.id||x.phase!=="drawn"||x.received[u.id])return null;x.received[u.id]=true;return x;});
+      await reply(updated?"Получение отмечено":"Уже отмечено");
+      if(updated){try{await say(g.group,"🎁 "+display(updated.members[u.id])+" получил(а) подарок!");}catch{} if(updated.panel)await syncPanel({game:g.id});}
+      if(updated&&Object.keys(updated.received).length===Object.keys(updated.members).length){
+        await mutate(x=>{if(x?.id!==g.id||Object.keys(x.received).length!==Object.keys(x.members).length)return null;x.phase="finished";x.thankTo=Object.fromEntries(Object.entries(x.links).map(([giver,recipient])=>[recipient,Number(giver)]));x.thankUntil=Date.now()+86400000;for(const p of Object.values(x.members)){delete p.link;delete p.wish;}x.links={};delete x.codeRequests;delete x.reminders;return x;});
+        if(updated.panel)await syncPanel({game:g.id}); else await say(g.group,"🎉 Все подарки получены! Спасибо за игру.");
+      }
+      if(updated)try{await say(u.id,"🎁 Подарок получен! Хочешь поблагодарить своего Тайного Санту?",keyboard([button("💌 Поблагодарить Санту","thanks:"+g.id)],[button("💌 Спасибо в группу","thanksgroup:"+g.id)],[homeKey(g)]));}catch{}
+      return;
+    }
+    if(action==="send"||action==="cancel"){
+      const k="santa:draft:"+u.id;
+      const draft=await kv.get(k,{consistent:true});
+      if(!draft||draft.game!==g.id||String(draft.message)!==arg||draft.status!=="pending"){await reply("Запрос устарел или уже обработан");return;}
+      const claimed={...draft,status:action==="send"?"sending":"cancelled"};
+      if(!(await kv.compareAndSwap(k,draft,claimed,{ttl:600})).ok){await reply("Уже обрабатывается");return;}
+      if(action==="cancel"){await reply("Отменено");return;}
+      const receiver=g.links[u.id];
+      if(!receiver||receiver===u.id||!g.members[receiver]){await reply("Получатель отсутствует");return;}
+      const sending=await mutate(x=>{
+        if(x?.id!==g.id||x.phase!=="drawn"||x.codeSending?.[u.id])return null;
+        x.codeSending=x.codeSending||{};x.codeSending[u.id]=draft.message;return x;
+      });
+      if(!sending){await reply("Игра изменилась или предыдущая доставка ещё проверяется");return;}
+      // No forward header; only the assigned recipient receives the original message.
+      try{
+        await api.copyMessage({chat_id:receiver,from_chat_id:u.id,message_id:draft.message,...(draft.photo?{caption:"🎁 Код получения подарка от "+"Тайного Санты"}:{})});
+      }catch(e){if([400,403,429].includes(e?.code))await mutate(x=>{if(x?.id!==g.id||x.codeSending?.[u.id]!==draft.message)return null;delete x.codeSending[u.id];return x;});await reply("Доставка не подтверждена");return say(u.id,"Не удалось подтвердить доставку штрихкода. Проверь, что получатель запустил бота. Не отправляй код в группу. При необходимости нажми /mine и отправь новый код.");}
+      await mutate(x=>{if(x?.id!==g.id||x.phase!=="drawn")return null;x.sent[u.id]=true;x.ordered=x.ordered||{};x.ordered[u.id]=true;if(x.codeSending?.[u.id]===draft.message)delete x.codeSending[u.id];if(x.codeRequests?.[receiver])x.codeRequests[receiver].fulfilled=true;return x;});
+      await reply("Штрихкод отправлен"); if(g.panel)await syncPanel({game:g.id});
+      try{await say(receiver,"🎁 Код получения подарка доставлен. Покажи действующий код на ПВЗ.\n⏳ Код может обновиться в течение суток. Если устарел, запроси новый у Тайного Санты.\nКогда заберёшь подарок, отметь получение.",keyboard([button("🔄 Запросить новый код","newcode:"+g.id)],[button("✅ Подарок получен","received:"+g.id)],[homeKey(g)]));}catch{}
+      return say(u.id,"✅ Код передан твоему получателю. В группу он не публикуется.");
+    }
+    await reply("Неизвестная команда");
+  }
+  async function scheduleCleanup(group,mid,seconds) {
+    if(!Number.isInteger(group)||!Number.isInteger(mid)||mid<=0)return;
+    const k="santa:cleanup:"+group+":"+mid;
+    try{await kv.set(k,{group,mid},{ttl:172800});await enqueue("cleanService",{group,mid},{delay:seconds});}catch{}
+  }
+  async function cleanService({group,mid}={}) {
+    if(!Number.isInteger(group)||!Number.isInteger(mid)||mid<=0)return;
+    const k="santa:cleanup:"+group+":"+mid;
+    const receipt=await kv.get(k,{consistent:true});
+    if(!receipt||receipt.group!==group||receipt.mid!==mid||receipt.claimed)return;
+    if(!(await kv.compareAndSwap(k,receipt,{...receipt,claimed:true},{ttl:172800})).ok)return;
+    const g=await get();
+    if(g?.group===group&&[g.panel,g.pollMessage].includes(mid))return;
+    try{await api.deleteMessage({chat_id:group,message_id:mid});await kv.delete(k);}catch(e){if(e?.code===400&&String(e?.description||"").toLowerCase().includes("message to delete not found"))await kv.delete(k);else await kv.set(k,{group,mid},{ttl:172800});}
+  }
+  async function message(m) {
+    const u=m.from;
+    if(isGroup(m)){
+      if(m.pinned_message||Array.isArray(m.new_chat_members)){
+        const g=await get();
+        if(g?.group===m.chat.id&&m.pinned_message&&[g.panel,g.pollMessage,g.oldPollMessage].includes(m.pinned_message.message_id)){
+          try{await api.deleteMessage({chat_id:m.chat.id,message_id:m.message_id});}catch{}
+        }else if(m.new_chat_members?.length===1&&u?.id===owner){
+          try{const me=await api.getMe();if(m.new_chat_members[0].id===me.id)await api.deleteMessage({chat_id:m.chat.id,message_id:m.message_id});}catch{}
+        }
+        return;
+      }
+      if(!u||u.is_bot)return;
+      const cmd=commandOf(m.text);
+      if(!GROUP_COMMANDS.includes(cmd))return;
+      const target=(m.text||"").trim().split(/\s+/)[0].split("@")[1];
+      if(target){const me=await api.getMe();if(target.toLowerCase()!==me.username.toLowerCase())return;} else if(cmd==="/start"&&(m.text||"").trim().split(/\s+/)[1]!=="santa")return;
+      const g=await get();
+      try{
+        const result=await groupMessage(m,g);
+        if(Number.isInteger(result?.message_id)){
+          const now=await get();
+          if(now?.group!==m.chat.id||![now.panel,now.pollMessage].includes(result.message_id))await scheduleCleanup(m.chat.id,result.message_id,["/close","/del"].includes(cmd)?300:120);
+        }
+        return result;
+      }
+      finally{try{await api.deleteMessage({chat_id:m.chat.id,message_id:m.message_id});}catch{if(cmd==="/start")try{await kv.set("santa:pendingStart:"+m.chat.id,{group:m.chat.id,mid:m.message_id},{ttl:86400});}catch{}}}
+    }
+    if(!u||u.is_bot)return;
+    const g=await get();
+    if(m.chat.type!=="private"||m.chat.id!==u.id)return;
+    const c=commandOf(m.text);
+    if(c==="/start"){
+      const arg=(m.text||"").trim().split(/\s+/)[1];
+      if(g&&arg==="santa_"+g.id&&g.phase==="open")return startJoin(g,u);
+      if(g?.members[u.id]&&g.phase==="drawn")return experience.personalMenu(g,u.id);
+      if(g?.members[u.id]&&["open","finished"].includes(g.phase))return experience.personalMenu(g,u.id);
+      const intro="🎄 Привет! Я Тайный Санта.\n\n🎅 Организатор: добавь бота в группу, назначь администратором с правами закрепления и удаления сообщений. Голосование за бюджет подарка начнётся автоматически, без команд.\n\n🎁 Участник: нажми кнопку «Стать Тайным Сантой» в вашей группе, отправь ссылку на ПВЗ Ozon или Wildberries и дождись жеребьёвки. Кто подарит тебе подарок, останется тайной.";
+      if(u.id===owner){const me=await api.getMe();return say(u.id,intro,keyboard([{text:"➕ Добавить бота в группу",url:"https://t.me/"+me.username+"?startgroup=santa&admin=delete_messages+pin_messages"}]));}
+      return say(u.id,intro);
+    }
+    if(c==="/menu")return experience.personalMenu(g,u.id);
+    if(c==="/mine")return mine(g,u.id);
+    if(c==="/newcode")return say(u.id,await requestNewCode(g,u.id)); if(await experience.privateInput(g,u,m))return;
+    if(c==="/cancel"&&g?.phase==="open"&&g.members[u.id])return experience.cancelMember(g,u.id);
+    if(g?.phase==="open"){
+      const pending=await kv.get("santa:join:"+u.id,{consistent:true});
+      if(pending?.game!==g.id)return say(u.id,"Нажми кнопку регистрации в группе.");
+      const link=pickupLink(m.text);
+      if(!link)return say(u.id,"Пришли HTTPS-ссылку на ПВЗ Ozon или Wildberries: https://ozon.ru/... либо https://wildberries.ru/... Не присылай адрес дома, коды входа или другие личные данные.");
+      if(!await isMember(g.group,u.id))return say(u.id,"Нет доступа к группе.");
+      let newJoin=false; const saved=await mutate(x=>{
+        if(!x||x.id!==g.id||x.phase!=="open"||(!x.members[u.id]&&Object.keys(x.members).length>=MAX_MEMBERS))return null;
+        newJoin=!x.members[u.id];const oldWish=x.members[u.id]?.wish; x.members[u.id]=participant(u,link);const wish=pending.wish??oldWish;if(wish)x.members[u.id].wish=wish;return x;
+      });
+      if(!saved)return say(u.id,"Набор завершён или достигнут лимит участников.");
+      await kv.delete("santa:join:"+u.id); await syncPanel({game:g.id}); if(newJoin)try{await say(g.group,"🎅 Новый Тайный Санта зарегистрирован! Участников: "+Object.keys(saved.members).length+".");}catch{}
+      const result=await say(u.id,"✅ Ты в игре! ПВЗ сохранён. Когда зарегистрируются все, жеребьёвка запустится автоматически. До неё можно изменить ПВЗ или отменить регистрацию.",keyboard([homeKey(saved)])); await maybeAutoDraw(saved); return result;
+    }
+    if(g?.phase==="drawn"&&g.members[u.id]){
+      const pending=await kv.get("santa:code:"+u.id,{consistent:true});
+      if(pending?.game!==g.id)return mine(g,u.id);
+      const photo=Array.isArray(m.photo)&&m.photo.length>0;
+      const code=typeof m.text==="string"&&/^[0-9][0-9 -]{2,38}[0-9]$/.test(m.text.trim());
+      if(!photo&&!code)return say(u.id,"Нужно прислать фото штрихкода/QR-кода или цифровой код выдачи.");
+      if(photo&&m.caption)return say(u.id,"Пришли фото без подписи, чтобы не раскрыть лишние данные.");
+      const draft={game:g.id,message:m.message_id,photo,status:"pending"};
+      await kv.set("santa:draft:"+u.id,draft,{ttl:600});
+      return say(u.id,(g.groupTitle?"🎄 "+g.groupTitle+"\n":"")+"Передать код получателю: "+display(g.members[g.links[u.id]])+"? Убедись, что он относится именно к этому подарку и не содержит лишних данных.",keyboard([button("✅ Передать","send:"+g.id+":"+m.message_id),button("Отмена","cancel:"+g.id+":"+m.message_id)]));
+    }
+  }
+  async function membership(m) {
+    if(!m.from||!["group","supergroup"].includes(m.chat.type))return;
+    if(m.new_chat_member?.status==="member"&&["left","kicked"].includes(m.old_chat_member?.status))return askAdmin(m.chat.id);
+    if(m.new_chat_member?.status==="administrator"&&!adminReady(m.new_chat_member))return askAdmin(m.chat.id);
+    if(adminReady(m.new_chat_member)&&!adminReady(m.old_chat_member)){
+      if(!await isMember(m.chat.id,m.from.id,true))return;await clearAdminNotice(m.chat.id);
+      const g=await get();
+      if(g&&g.phase!=="finished")return;
+      if(await isMember(m.chat.id,owner,true))return voting.start(m.chat.id,owner);
+    }
+  }
+  async function notifyDraw({game,cursor=0}) {
+    const g=await get();
+    if(!g||g.id!==game||g.phase!=="drawn")return;
+    const ids=Object.keys(g.members).sort((a,b)=>Number(a)-Number(b));
+    if(!Number.isInteger(cursor)||cursor<0||cursor>=ids.length)return;
+    const uid=Number(ids[cursor]);
+    if(!g.notified[uid]){
+      try{await mine(g,uid);}catch(e){
+        const wait=e?.parameters?.retry_after;
+        if(Number.isInteger(wait)&&wait>0&&wait<=86400){await enqueue("notifyDraw",{game,cursor},{delay:wait});return;}
+      }
+    }
+    if(cursor+1<ids.length)await enqueue("notifyDraw",{game,cursor:cursor+1},{delay:1});
+  }
+  const voting=createVoting({api,kv,enqueue,get,mutate,say,isMember,groupPanel,botReady,askAdmin,owner,random}); const experience=createExperience({api,kv,enqueue,get,mutate,say,syncPanel,startJoin,mine,isMember}); return {message,callback,membership,notifyDraw,syncPanel,autoDraw,reminderTick:experience.reminderTick,syncVote:voting.syncVote,cleanService};
+}

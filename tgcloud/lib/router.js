@@ -1,0 +1,234 @@
+// Route every update/task to an isolated group game. Legacy game remains in its original key.
+import {makeBot} from "./bot.js";
+const LEGACY="santa:game";
+const PREFIX="santa:game:";
+const validGroup=id=>Number.isSafeInteger(id)&&id<0;
+const validUser=id=>Number.isSafeInteger(id)&&id>0;
+const validGame=id=>typeof id==="string"&&/^[a-z0-9]{1,48}$/i.test(id);
+const groupChat=c=>c&&["group","supergroup"].includes(c.type)&&validGroup(c.id);
+const command=t=>(t||"").trim().split(/\s+/)[0].split("@")[0].toLowerCase();
+const titleOf=s=>String(s||"").replace(/[\r\n]/g," ").trim().slice(0,100);
+const keyboard=rows=>({inline_keyboard:rows});
+export function makeRouter({api,kv,enqueue,random=Math.random}){
+ const get=k=>kv.get(k,{consistent:true});
+ const legacy=()=>get(LEGACY);
+ async function groupState(group){
+  const legacyGroup=await get("santa:legacyGroup");
+  if(legacyGroup===group)return {key:LEGACY,game:await legacy()};
+  if(legacyGroup===null){
+   const old=await legacy();
+   if(validGroup(old?.group)){
+    try{await kv.add("santa:legacyGroup",old.group);}catch{}
+    if(old.group===group)return {key:LEGACY,game:old};
+   }
+  }
+  const key=PREFIX+group;
+  return {key,game:await get(key)};
+ }
+ async function byGame(id){
+  if(!validGame(id))return null;
+  const group=await get("santa:route:"+id);
+  if(validGroup(group)){
+   const scoped=await groupState(group);
+   return scoped.game?.id===id?{...scoped,group}:null;
+  }
+  const old=await legacy();
+  if(old?.id===id&&validGroup(old.group))return {key:LEGACY,game:old,group:old.group};
+  return null;
+ }
+ async function isMember(group,uid){
+  try{const c=await api.getChatMember({chat_id:group,user_id:uid});return ["member","administrator","creator"].includes(c.status)||(c.status==="restricted"&&c.is_member===true);}catch{return false;}
+ }
+ async function label(route){
+  if(route.game?.groupTitle)return route.game.groupTitle;
+  try{return titleOf((await api.getChat({chat_id:route.group})).title)||"Группа Тайного Санты";}catch{return "Группа Тайного Санты";}
+ }
+ async function remember(uid,route){
+  if(!validUser(uid)||!route?.game?.id||!validGroup(route.group))return;
+  try{
+   await kv.set("santa:context:"+uid,{game:route.game.id,group:route.group});
+   await kv.set("santa:user:"+uid+":"+route.group,route.game.id);
+  }catch{}
+ }
+ function scopedKV(route,groupTitle){
+  const key=route.key,group=route.group;
+  const mapped=k=>k===LEGACY?key:key===LEGACY?k:"santa:scope:"+group+":"+k;
+  return {
+   get:(k,o)=>kv.get(mapped(k),o),
+   set:(k,v,o)=>kv.set(mapped(k),v,o),
+   delete:k=>kv.delete(mapped(k)),
+   list:async({prefix,limit,cursor})=>{const p=await kv.list({prefix:mapped(prefix),limit,cursor});const base=key===LEGACY?"":"santa:scope:"+group+":";return {...p,keys:p.keys.map(k=>k.slice(base.length))};},
+   compareAndSwap:async(k,b,a,o)=>{
+    if(k!==LEGACY)return kv.compareAndSwap(mapped(k),b,a,o);
+    if(!a||a.group!==group||!validGame(a.id))throw Error("game scope mismatch");
+    if(!a.groupTitle&&groupTitle)a.groupTitle=groupTitle;
+    const routeKey="santa:route:"+a.id;
+    if(b?.id!==a.id){
+     const existing=await get(routeKey);
+     if(existing!==null&&existing!==group)throw Error("game route collision");
+     if(existing===null&&!await kv.add(routeKey,group)){const exact=await get(routeKey);if(exact!==group)throw Error("game route collision");}
+    }
+    const result=await kv.compareAndSwap(key,b,a,o);
+    if(result.ok&&b?.id&&b.id!==a.id){try{const prior=await get("santa:route:"+b.id);if(prior===group)await kv.delete("santa:route:"+b.id);}catch{}}
+    return result;
+   }
+  };
+ }
+ function scopedApi(route){
+  const gid=route.game?.id;
+  return new Proxy(api,{get(target,prop){
+   const f=target[prop];
+   if(typeof f!=="function")return f;
+   if(prop!=="sendMessage"&&prop!=="copyMessage")return f.bind(target);
+   return async params=>{
+    const result=await f.call(target,params);
+    if(gid&&validUser(params?.chat_id)&&Number.isInteger(result?.message_id)){
+     try{await kv.set("santa:reply:"+params.chat_id+":"+result.message_id,gid,{ttl:604800});}catch{}
+    }
+    return result;
+   };
+  }});
+ }
+ function make(route,actor,title){
+  const existing=route.game;
+  const organizer=existing&&existing.phase!=="finished"?existing.owner:actor||existing?.owner||0;
+  return makeBot({api:scopedApi(route),kv:scopedKV(route,titleOf(title)||existing?.groupTitle),enqueue,owner:organizer,random});
+ }
+ async function forGroup(chat,actor){
+  const group=chat.id;
+  const scope=await groupState(group);return {...scope,group,chatTitle:titleOf(chat.title),actor};
+ }
+ function emptyBot(uid){
+  return makeBot({api,kv:{get:async()=>null,set:async()=>{},delete:async()=>{},compareAndSwap:async()=>({ok:false})},enqueue,owner:uid,random});
+ }
+ async function userRoutes(uid,limit=20,cursor=null){
+  const page=await kv.list({prefix:"santa:user:"+uid+":",limit,cursor});
+  const found=[];const seen=new Set();
+  for(const key of page.keys||[]){
+   const id=await get(key);const r=await byGame(id);
+   if(r?.game?.members?.[uid]&&!r.game.cancelled&&!seen.has(id)){seen.add(id);found.push(r);}
+  }
+  // Existing rev11 game has no per-user index yet. Read and expose only own membership.
+  if(!cursor){const old=await legacy();if(old?.members?.[uid]&&!old.cancelled&&!seen.has(old.id)){found.push({key:LEGACY,game:old,group:old.group});}}
+  return {found,cursor:page.cursor||null};
+ }
+ async function listGames(uid,more=false){
+  let cursor=null;
+  if(more)cursor=await get("santa:groupsCursor:"+uid);
+  const page=await userRoutes(uid,20,cursor);
+  const rows=[];
+  for(const route of page.found){
+   rows.push([{text:"🎄 "+await label(route),callback_data:"select:"+route.game.id}]);
+  }
+  if(page.cursor){
+   await kv.set("santa:groupsCursor:"+uid,page.cursor,{ttl:600});
+   rows.push([{text:"Дальше ›",callback_data:"groupsmore"}]);
+  }else await kv.delete("santa:groupsCursor:"+uid);
+  if(!rows.length)return api.sendMessage({chat_id:uid,text:"У тебя пока нет игр. Вступи через кнопку регистрации в группе."});
+  return api.sendMessage({chat_id:uid,text:"🎅 Твои игры. Выбери нужную группу:",reply_markup:keyboard(rows)});
+ }
+ async function activeRoute(uid,m=null){
+  if(Number.isInteger(m?.reply_to_message?.message_id)){
+   const id=await get("santa:reply:"+uid+":"+m.reply_to_message.message_id);
+   const fromReply=await byGame(id);
+   if(fromReply&&(fromReply.game.members[uid]||await isMember(fromReply.group,uid)))return fromReply;
+  }
+  const context=await get("santa:context:"+uid);
+  const current=await byGame(context?.game);
+  if(current&&(current.game.members[uid]||await isMember(current.group,uid)))return current;
+  // Do not lose legacy in-progress registration dialogues after update.
+  const old=await legacy();
+  if(old){
+   if(old.members[uid])return {key:LEGACY,game:old,group:old.group};
+   const pending=await get("santa:join:"+uid);
+   if(pending?.game===old.id&&await isMember(old.group,uid))return {key:LEGACY,game:old,group:old.group};
+  }
+  const {found}=await userRoutes(uid,20);
+  return found.length===1?found[0]:null;
+ }
+ async function message(m){
+  if(!m?.chat)return;
+  if(groupChat(m.chat)){ if(!m.pinned_message&&!Array.isArray(m.new_chat_members)&&!["/santa","/start","/close","/status","/help","/del"].includes(command(m.text)))return;
+   const route=await forGroup(m.chat,m.from?.id);
+   return make(route,m.from?.id,m.chat.title).message(m);
+  }
+  const u=m.from;if(m.chat.type!=="private"||!validUser(u?.id)||u.is_bot||m.chat.id!==u.id)return;
+  const uid=u.id,c=command(m.text);
+  if(c==="/groups")return listGames(uid);
+  const arg=c==="/start"?(m.text||"").trim().split(/\s+/)[1]:null;
+  if(arg?.startsWith("santa_")){
+   const route=await byGame(arg.slice(6));
+   if(!route||!await isMember(route.group,uid))return api.sendMessage({chat_id:uid,text:"Приглашение недоступно. Нажми актуальную кнопку в своей группе."});
+   await remember(uid,route);
+   return make(route,uid,await label(route)).message(m);
+  }
+  if(c==="/start"&&!arg){
+   const page=await userRoutes(uid,20);
+   if(page.found.length>1||page.cursor)return listGames(uid);
+   if(page.found.length===1){
+    const r=page.found[0];await remember(uid,r);return make(r,uid,await label(r)).message(m);
+   }
+  }
+  const route=await activeRoute(uid,m);
+  if(route){
+   await remember(uid,route);
+   return make(route,uid,await label(route)).message(m);
+  }
+  if(c==="/start"||c==="/help")return emptyBot(uid).message({...m,text:"/start"});
+  if(["/menu","/mine","/newcode"].includes(c))return listGames(uid);
+ }
+ async function callback(q){
+  const u=q?.from,chat=q?.message?.chat;
+  if(!validUser(u?.id)||u.is_bot||!chat)return;
+  const [action,id]=String(q.data||"").split(":");
+  if(groupChat(chat)){
+   const route=await forGroup(chat,u.id);
+   return make(route,u.id,chat.title).callback(q);
+  }
+  if(chat.type!=="private"||chat.id!==u.id)return;
+  if(action==="groups"||action==="groupsmore"){try{await api.answerCallbackQuery({callback_query_id:q.id,text:"Твои игры"});}catch{}return listGames(u.id,action==="groupsmore");}
+  const route=await byGame(id);
+  if(!route||(!route.game.members[u.id]&&!await isMember(route.group,u.id))){
+   try{await api.answerCallbackQuery({callback_query_id:q.id,text:"Игра недоступна"});}catch{}return;
+  }
+  if(action==="select"){
+   if(!route.game.members[u.id]){try{await api.answerCallbackQuery({callback_query_id:q.id,text:"Ты не участвуешь в этой игре"});}catch{}return;}
+   await remember(u.id,route);
+   try{await api.answerCallbackQuery({callback_query_id:q.id,text:"Игра выбрана"});}catch{}
+   return make(route,u.id,await label(route)).message({chat,from:u,text:"/menu"});
+  }
+  await remember(u.id,route);
+  return make(route,u.id,await label(route)).callback(q);
+ }
+ async function membership(m){
+  if(!groupChat(m?.chat)||!validUser(m.from?.id))return;
+  const route=await forGroup(m.chat,m.from.id);
+  return make(route,m.from.id,m.chat.title).membership(m);
+ }
+ async function scopedTask(name,input){
+  const r=await byGame(input?.game);
+  if(!r)return;
+  return make(r,r.game.owner,r.game.groupTitle)[name](input);
+ }
+ async function cleanService(input={}){
+  if(!validGroup(input.group))return;
+  const scope=await groupState(input.group);
+  const r={...scope,group:input.group};
+  return make(r,r.game?.owner||0,r.game?.groupTitle).cleanService(input);
+ }
+ async function reminderTick(input={}){
+  if(input.game)return scopedTask("reminderTick",input);
+  const old=await legacy();
+  if(old)await make({key:LEGACY,game:old,group:old.group},old.owner,old.groupTitle).reminderTick({});
+  await enqueue("reminderScan",{});
+ }
+ async function reminderScan({cursor=null}={}){
+  const page=await kv.list({prefix:PREFIX,limit:1,cursor});
+  for(const key of page.keys||[]){
+   const g=await get(key);
+   if(g?.phase==="drawn"||g?.phase==="finished")await enqueue("reminderTick",{game:g.id});
+  }
+  if(page.cursor)await enqueue("reminderScan",{cursor:page.cursor});
+ }
+ return {message,callback,membership,notifyDraw:i=>scopedTask("notifyDraw",i),syncPanel:i=>scopedTask("syncPanel",i),autoDraw:i=>scopedTask("autoDraw",i),syncVote:i=>scopedTask("syncVote",i),cleanService,reminderTick,reminderScan};
+}

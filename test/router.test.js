@@ -1,0 +1,131 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {makeRouter} from "../tgcloud/lib/router.js";
+import {freshGame} from "../tgcloud/lib/game.js";
+function fixture({legacy=null}={}){
+ const A=-1001,B=-1002;
+ const groups=new Map([[A,{title:"Группа А",admin:1,ids:[1,2,3]}],[B,{title:"Группа Б",admin:4,ids:[1,4,5]}]]);
+ const map=new Map(),sends=[],copies=[],jobs=[],deleted=[],pins=[],answers=[];
+ if(legacy)map.set("santa:game",structuredClone(legacy));
+ const kv={
+  get:async k=>structuredClone(map.get(k)??null),
+  set:async(k,v)=>{map.set(k,structuredClone(v));},
+  add:async(k,v)=>{if(map.has(k))return false;map.set(k,structuredClone(v));return true;},
+  delete:async k=>map.delete(k),
+  compareAndSwap:async(k,b,a)=>{if(JSON.stringify(map.get(k)??null)!==JSON.stringify(b))return {ok:false};map.set(k,structuredClone(a));return {ok:true};},
+  list:async({prefix,limit=100,cursor=null})=>{const keys=[...map.keys()].filter(k=>k.startsWith(prefix)).sort().filter(k=>!cursor||k>cursor);const out=keys.slice(0,limit);return {keys:out,cursor:keys.length>limit?out.at(-1):null};}
+ };
+ let seq=100,randomSeq=0;
+ const api={
+  getMe:async()=>({id:9000,username:"Secret_Santasbot"}),
+  getChat:async({chat_id})=>({title:groups.get(chat_id)?.title}),
+  getChatMemberCount:async({chat_id})=>groups.get(chat_id).ids.length+1,
+  getChatMember:async({chat_id,user_id})=>{const g=groups.get(chat_id);return {status:g&&(g.admin===user_id||user_id===9000)?"administrator":g?.ids.includes(user_id)?"member":"left"};},
+  sendMessage:async p=>{const result={message_id:++seq};sends.push({...p,...result});return result;},
+  copyMessage:async p=>{const result={message_id:++seq};copies.push({...p,...result});return result;},
+  editMessageText:async p=>({message_id:p.message_id}),
+  pinChatMessage:async p=>{pins.push(p);return true;},
+  unpinChatMessage:async()=>true,deleteMessage:async p=>{deleted.push(p);return true;},
+  answerCallbackQuery:async p=>answers.push(p)
+ };
+ const bot=makeRouter({api,kv,enqueue:async(name,input,opts)=>jobs.push({name,input,opts}),random:()=>((++randomSeq)%97)/100});
+ const user=id=>({id,first_name:"U"+id,username:"u"+id});
+ const grp=id=>({id,type:"supergroup",title:groups.get(id)?.title});
+ const state=async id=>{const old=await kv.get("santa:game");return old?.group===id?old:kv.get("santa:game:"+id);};
+ const gm=(gid,uid,text)=>bot.message({chat:grp(gid),from:user(uid),message_id:++seq,text});
+ const dm=(uid,text,extra={})=>bot.message({chat:{id:uid,type:"private"},from:user(uid),message_id:++seq,text,...extra});
+ const gc=async(gid,uid,data,mid=null)=>bot.callback({id:String(++seq),from:user(uid),message:{chat:grp(gid),message_id:mid??(await state(gid))?.pollMessage??999},data});
+ const pc=(uid,data)=>bot.callback({id:String(++seq),from:user(uid),message:{chat:{id:uid,type:"private"},message_id:++seq},data});
+ const promote=(gid,uid)=>bot.membership({chat:grp(gid),from:user(uid),old_chat_member:{status:"member"},new_chat_member:{status:"administrator"}});
+ async function vote(gid,budget){const g=await state(gid),gr=groups.get(gid);for(const uid of gr.ids.slice(0,2))await gc(gid,uid,"vote:"+g.id+":"+budget);await gc(gid,gr.admin,"launch:"+g.id+":"+budget);}
+ async function join(gid,uid){const g=await state(gid);await dm(uid,"/start santa_"+g.id);await dm(uid,"https://ozon.ru/t/"+Math.abs(gid)+"_"+uid);}
+ async function drain(){let n=0;while(jobs.length){assert.ok(++n<200);const j=jobs.shift();await bot[j.name](j.input);}}
+ return {A,B,map,kv,api,bot,groups,sends,copies,jobs,deleted,pins,answers,state,gm,dm,gc,pc,promote,vote,join,drain};
+}
+test("legacy group stays intact while unrelated group starts by add-admin or /start@ bot",async()=>{
+ const A=-1001;
+ const old=freshGame("legacyabc",A,1,0,true);old.phase="voting";old.options=[100,500];old.votes={1:500};old.pollMessage=77;
+ const f=fixture({legacy:old});
+ await f.promote(f.B,4);
+ const other=await f.state(f.B);assert.equal(other.phase,"voting");assert.equal(other.owner,4);assert.equal(other.groupTitle,"Группа Б");
+ assert.deepEqual(await f.state(f.A),old);
+ await f.gm(f.B,4,"/start@Secret_Santasbot santa");
+ assert.equal((await f.state(f.B)).id,other.id);assert.ok(f.deleted.some(x=>x.chat_id===f.B));
+ // Old-group vote callbacks cannot affect B's game.
+ await f.gc(f.B,1,"vote:"+old.id+":500",other.pollMessage);
+ assert.deepEqual((await f.state(f.B)).votes,{});
+ assert.deepEqual(await f.state(f.A),old);
+});
+test("two simultaneous games, shared participant has independent PVZ, votes and pickup code routing",async()=>{
+ const f=fixture();await f.gm(f.A,1,"/start@Secret_Santasbot santa");await f.promote(f.B,4);
+ await f.vote(f.A,500);await f.vote(f.B,1000);
+ assert.equal((await f.state(f.A)).budget,500);assert.equal((await f.state(f.B)).budget,1000);
+ for(const id of [1,2,3])await f.join(f.A,id);
+ for(const id of [1,4,5])await f.join(f.B,id);
+ await f.drain();
+ const a=await f.state(f.A),b=await f.state(f.B);
+ assert.equal(a.phase,"drawn");assert.equal(b.phase,"drawn");
+ assert.equal(a.members[1].link,"https://ozon.ru/t/1001_1");assert.equal(b.members[1].link,"https://ozon.ru/t/1002_1");
+ assert.notEqual(a.id,b.id);assert.equal(Object.keys(a.links).length,3);assert.equal(Object.keys(b.links).length,3);
+ await f.dm(1,"/groups");const picker=f.sends.at(-1);assert.match(picker.text,/Твои игры/);
+ assert.deepEqual(new Set(picker.reply_markup.inline_keyboard.flat().map(x=>x.callback_data)),new Set(["select:"+a.id,"select:"+b.id]));
+ await f.pc(1,"code:"+a.id);const promptA=f.sends.at(-1);assert.match(promptA.text,/Группа А/);
+ await f.pc(1,"code:"+b.id);const promptB=f.sends.at(-1);assert.match(promptB.text,/Группа Б/);
+ // Explicit reply to the first prompt wins over the second game's selected context.
+ await f.dm(1,"123456",{reply_to_message:{message_id:promptA.message_id}});
+ const confirm=f.sends.at(-1);assert.match(confirm.text,/Группа А/);assert.match(confirm.text,new RegExp("U"+a.links[1]));assert.ok(confirm.reply_markup.inline_keyboard[0][0].callback_data.startsWith("send:"+a.id+":"));
+ await f.pc(1,confirm.reply_markup.inline_keyboard[0][0].callback_data);
+ assert.equal(f.copies.at(-1).chat_id,a.links[1]);assert.equal((await f.state(f.A)).sent[1],true);assert.equal((await f.state(f.B)).sent[1],undefined);
+ await f.pc(1,"code:"+b.id);await f.dm(1,"222222");const confirmB=f.sends.at(-1);assert.match(confirmB.text,/Группа Б/);
+ await f.pc(1,confirmB.reply_markup.inline_keyboard[0][0].callback_data);
+ assert.equal(f.copies.at(-1).chat_id,b.links[1]);assert.equal((await f.state(f.B)).sent[1],true);
+ // B reset must never change A's assignments.
+ const savedA=await f.state(f.A);
+ await f.gm(f.B,4,"/del");const reset=f.sends.at(-1).reply_markup.inline_keyboard[0][0].callback_data;await f.gc(f.B,4,reset);
+ assert.equal((await f.state(f.B)).phase,"voting");assert.deepEqual(await f.state(f.A),savedA);
+});
+test("independent new groups, organizers can add from group command without global owner, no global game cap",async()=>{
+ const f=fixture();
+ for(let i=1;i<=12;i++){
+  const group=-2000-i,admin=100+i;f.groups.set(group,{title:"Игра "+i,admin,ids:[admin,admin+100,admin+200]});
+  await f.gm(group,admin,"/start@Secret_Santasbot santa");
+  const st=await f.state(group);assert.equal(st.phase,"voting");assert.equal(st.owner,admin);
+ }
+ assert.equal([...f.map.keys()].filter(k=>k.startsWith("santa:game:")).length,12);
+});
+test("daily scheduler scans independent groups and sends distinct private reminders",async()=>{
+ const f=fixture();await f.promote(f.A,1);await f.promote(f.B,4);await f.vote(f.A,500);await f.vote(f.B,1000);
+ for(const id of [1,2,3])await f.join(f.A,id);for(const id of [1,4,5])await f.join(f.B,id);await f.drain();
+ const a=await f.state(f.A),b=await f.state(f.B);await f.pc(1,"ordered:"+a.id);
+ const marker=f.sends.length;
+ await f.bot.reminderTick({});await f.drain();
+ const reminders=f.sends.slice(marker).filter(x=>x.text.startsWith("🔔 Тайный Санта"));
+ assert.equal(reminders.length,5);assert.equal(reminders.filter(x=>x.chat_id===1).length,1);assert.ok(reminders.every(x=>x.chat_id>0));
+ await f.bot.reminderTick({});await f.drain();assert.equal(f.sends.slice(marker).filter(x=>x.text.startsWith("🔔 Тайный Санта")).length,5);
+});
+
+test("ordinary member addition requests admin rights, promotion starts poll and clears notice and start command",async()=>{
+ const f=fixture(),original=f.api.getChatMember;
+ let admin=false;
+ f.api.getChatMember=async p=>p.user_id===9000?{status:admin?"administrator":"member",can_pin_messages:admin,can_delete_messages:admin}:original(p);
+ const originalDelete=f.api.deleteMessage;f.api.deleteMessage=async p=>{if(!admin)throw Error("no permission");return originalDelete(p);};
+ await f.bot.membership({chat:{id:f.A,title:"Группа А",type:"supergroup"},from:{id:1},old_chat_member:{status:"left"},new_chat_member:{status:"member"}});
+ assert.equal(await f.state(f.A),null);const notice=f.sends.at(-1);assert.match(notice.text,/назначьте меня администратором/);
+ await f.gm(f.A,1,"/start@Secret_Santasbot santa");assert.equal(await f.state(f.A),null);
+ admin=true;await f.promote(f.A,1);
+ assert.equal((await f.state(f.A)).phase,"voting");assert.ok(f.deleted.some(x=>x.message_id===notice.message_id));assert.equal(f.pins.length,1);
+});
+test("promotion by another group admin cleans exact prior service receipts, not other group's messages or poll",async()=>{
+ const f=fixture();await f.promote(f.A,1);await f.promote(f.B,4);
+ const a=await f.state(f.A),b=await f.state(f.B);
+ const ka="santa:scope:"+f.A+":santa:cleanup:"+f.A+":888";
+ const kb="santa:scope:"+f.B+":santa:cleanup:"+f.B+":999";
+ const protectedKey="santa:scope:"+f.A+":santa:cleanup:"+f.A+":"+a.pollMessage;
+ await f.kv.set(ka,{group:f.A,mid:888,claimed:true});await f.kv.set(kb,{group:f.B,mid:999,claimed:true});await f.kv.set(protectedKey,{group:f.A,mid:a.pollMessage});
+ // A second legitimate administrator grants rights. The original organizer is unchanged.
+ const oldGet=f.api.getChatMember;f.api.getChatMember=async p=>p.chat_id===f.A&&p.user_id===2?{status:"administrator"}:oldGet(p);
+ const before=f.deleted.length;
+ await f.bot.membership({chat:{id:f.A,title:"Группа А",type:"supergroup"},from:{id:2},old_chat_member:{status:"member"},new_chat_member:{status:"administrator"}});
+ assert.ok(f.deleted.slice(before).some(x=>x.chat_id===f.A&&x.message_id===888));assert.ok(!f.deleted.slice(before).some(x=>x.chat_id===f.B||x.message_id===a.pollMessage));
+ assert.equal(await f.kv.get(ka),null);assert.ok(await f.kv.get(kb));assert.equal((await f.state(f.A)).id,a.id);assert.equal((await f.state(f.B)).id,b.id);
+});

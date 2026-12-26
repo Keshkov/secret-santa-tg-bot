@@ -1,0 +1,3 @@
+# Secret Santa Telegram Serverless
+
+This project uses Telegram Serverless KV, handlers and background tasks. Keep group data and per-user pending dialogs isolated by group and game ID. Never commit CLI tokens, Telegram API credentials, actual group or user IDs, pickup codes, private messages, snapshots or local browser profiles. Run npm test before changes are published; use synthetic messages and fake Bot API in tests. Never replay a real pickup code. Do not push to a linked bot unless the intended target and scope are verified.

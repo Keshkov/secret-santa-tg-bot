@@ -1,0 +1,5 @@
+{
+  "schedules": {
+    "daily-gift-reminders": { "task": "reminderTick", "cron": "0 15 * * *" }
+  }
+}
