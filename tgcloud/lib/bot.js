@@ -64,9 +64,10 @@ export function makeBot({api,kv,enqueue,random=Math.random,owner=OWNER_ID}) {
   }
   async function welcome(group){return voting.welcome(group);}
   async function panelData(g) {
-    const n=Object.keys(g.members).length;
-    let count=String(n);
-    try{const total=await api.getChatMemberCount({chat_id:g.group}); if(Number.isInteger(total)&&total>=1)count=n+"/"+Math.max(n,total-1);}catch{}
+    let n=Object.keys(g.members).length;
+    let verified=true;if(g.phase==="open"){n=0;const members=Object.values(g.members);for(let i=0;i<members.length;i+=6)await Promise.all(members.slice(i,i+6).map(async p=>{try{const x=await api.getChatMember({chat_id:g.group,user_id:p.id});if(!x.user?.is_bot&&(["member","administrator","creator"].includes(x.status)||x.status==="restricted"&&x.is_member===true))n++;}catch{verified=false;}}));}
+    let count=verified?String(n):"— (проверка недоступна)";
+    try{const total=await api.getChatMemberCount({chat_id:g.group}); if(verified&&Number.isInteger(total)&&total>=1)count=n+"/"+Math.max(n,total-1);}catch{}
     if(g.cancelled)return {text:"🎄 Тайный Санта\n\nНабор сброшен. Для новой игры выбери бюджет.",reply_markup:keyboard()};
     if(g.phase==="open")return {text:"🎄 Тайный Санта\n\nБюджет подарка: "+g.budget+" ₽ (ориентир).\nЖеребьёвка анонимная: только ты узнаешь, кому даришь.\n\nНажми кнопку, открой бота и пришли ссылку на свой ПВЗ Ozon или Wildberries.\nУчастников: "+count,reply_markup:await joinButton(g)};
     return {text:"🎄 Тайный Санта\n\nБюджет подарка: "+g.budget+" ₽.\n"+(g.phase==="finished"?"🎉 Все подарки получены!":(g.autoDraw?"🎁 Все участники зарегистрировались. Жеребьёвка завершена автоматически.":"🎁 Жеребьёвка завершена.")+" Каждый участник получит назначение в личку.")+"\n\n"+progressText(g),reply_markup:keyboard()};
@@ -313,13 +314,14 @@ export function makeBot({api,kv,enqueue,random=Math.random,owner=OWNER_ID}) {
   async function message(m) {
     const u=m.from;
     if(isGroup(m)){
-      if(m.pinned_message||Array.isArray(m.new_chat_members)){
+      if(m.pinned_message||Array.isArray(m.new_chat_members)||m.left_chat_member){
         const g=await get();
         if(g?.group===m.chat.id&&m.pinned_message&&[g.panel,g.pollMessage,g.oldPollMessage].includes(m.pinned_message.message_id)){
           try{await api.deleteMessage({chat_id:m.chat.id,message_id:m.message_id});}catch{}
         }else if(m.new_chat_members?.length===1&&u?.id===owner){
           try{const me=await api.getMe();if(m.new_chat_members[0].id===me.id)await api.deleteMessage({chat_id:m.chat.id,message_id:m.message_id});}catch{}
         }
+        if(Array.isArray(m.new_chat_members)||m.left_chat_member)await rosterChanged(m.chat.id);
         return;
       }
       if(!u||u.is_bot)return;
@@ -381,6 +383,8 @@ export function makeBot({api,kv,enqueue,random=Math.random,owner=OWNER_ID}) {
       return say(u.id,(g.groupTitle?"🎄 "+g.groupTitle+"\n":"")+"Передать код получателю: "+display(g.members[g.links[u.id]])+"? Убедись, что он относится именно к этому подарку и не содержит лишних данных.",keyboard([button("✅ Передать","send:"+g.id+":"+m.message_id),button("Отмена","cancel:"+g.id+":"+m.message_id)]));
     }
   }
+  async function rosterChanged(group){const g=await get();if(!g||g.group!==group||g.cancelled)return;if(g.phase==="voting")return voting.membershipChanged(g);if(g.phase==="open"&&g.panel)return syncPanel({game:g.id});}
+  async function chatMember(m){if(!m?.chat||!["group","supergroup"].includes(m.chat.type))return;const present=x=>["creator","administrator","member"].includes(x?.status)||x?.status==="restricted"&&x.is_member===true;if(present(m.old_chat_member)===present(m.new_chat_member))return;return rosterChanged(m.chat.id);}
   async function membership(m) {
     if(!m.from||!["group","supergroup"].includes(m.chat.type))return;
     if(m.new_chat_member?.status==="member"&&["left","kicked"].includes(m.old_chat_member?.status))return askAdmin(m.chat.id);
@@ -406,5 +410,5 @@ export function makeBot({api,kv,enqueue,random=Math.random,owner=OWNER_ID}) {
     }
     if(cursor+1<ids.length)await enqueue("notifyDraw",{game,cursor:cursor+1},{delay:1});
   }
-  const voting=createVoting({api,kv,enqueue,get,mutate,say,isMember,groupPanel,botReady,askAdmin,owner,random}); const experience=createExperience({api,kv,enqueue,get,mutate,say,syncPanel,startJoin,mine,isMember}); return {message,callback,membership,notifyDraw,syncPanel,autoDraw,reminderTick:experience.reminderTick,syncVote:voting.syncVote,cleanService};
+  const voting=createVoting({api,kv,enqueue,get,mutate,say,isMember,groupPanel,botReady,askAdmin,owner,random}); const experience=createExperience({api,kv,enqueue,get,mutate,say,syncPanel,startJoin,mine,isMember}); return {message,callback,membership,chatMember,notifyDraw,syncPanel,autoDraw,reminderTick:experience.reminderTick,syncVote:voting.syncVote,cleanService};
 }

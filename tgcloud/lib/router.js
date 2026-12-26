@@ -74,6 +74,26 @@ export function makeRouter({api,kv,enqueue,random=Math.random}){
    }
   };
  }
+ async function privateGroupContext(route,params){
+  if(!route.game?.id||!validGroup(route.group)||!validUser(params?.chat_id)||typeof params.text!=='string'||params.parse_mode)return params;
+  if(!await isMember(route.group,params.chat_id))return params;
+  let chat=null;try{chat=await api.getChat({chat_id:route.group});}catch{}
+  const title=titleOf(chat?.title)||titleOf(route.game.groupTitle)||titleOf(route.chatTitle);
+  if(!title)return params;
+  let url=null;
+  if(['group','supergroup'].includes(chat?.type)&&typeof chat.username==='string'&&/^[A-Za-z0-9_]{5,32}$/.test(chat.username))url='https://t.me/'+chat.username;
+  else if(chat?.type==='supergroup'&&String(route.group).startsWith('-100')){
+   const id=String(route.group).slice(4),mid=route.game.panel||route.game.pollMessage;
+   if(/^\d+$/.test(id)&&Number.isSafeInteger(mid)&&mid>0)url='https://t.me/c/'+id+'/'+mid;
+  }
+  const first=params.text.split('\n')[0],hasTitle=first===title||first.endsWith(' '+title),text=(hasTitle?'':'Группа: '+title+'\n\n')+params.text;
+  if(!url)return {...params,text};
+  if(!params.reply_markup||Array.isArray(params.reply_markup.inline_keyboard)){
+   const rows=params.reply_markup?.inline_keyboard||[];
+   return {...params,text,reply_markup:{inline_keyboard:[...rows,[{text:'Открыть группу',url}]]}};
+  }
+  return {...params,text:text+'\n\nГруппа: '+url,link_preview_options:{is_disabled:true}};
+ }
  function scopedApi(route){
   const gid=route.game?.id;
   return new Proxy(api,{get(target,prop){
@@ -81,7 +101,8 @@ export function makeRouter({api,kv,enqueue,random=Math.random}){
    if(typeof f!=="function")return f;
    if(prop!=="sendMessage"&&prop!=="copyMessage")return f.bind(target);
    return async params=>{
-    const result=await f.call(target,params);
+    const enriched=prop==="sendMessage"?await privateGroupContext(route,params):params;
+    const result=await f.call(target,enriched);
     if(gid&&validUser(params?.chat_id)&&Number.isInteger(result?.message_id)){
      try{await kv.set("santa:reply:"+params.chat_id+":"+result.message_id,gid,{ttl:604800});}catch{}
     }
@@ -148,7 +169,7 @@ export function makeRouter({api,kv,enqueue,random=Math.random}){
  }
  async function message(m){
   if(!m?.chat)return;
-  if(groupChat(m.chat)){ if(!m.pinned_message&&!Array.isArray(m.new_chat_members)&&!["/santa","/start","/close","/status","/help","/del"].includes(command(m.text)))return;
+  if(groupChat(m.chat)){ if(!m.pinned_message&&!Array.isArray(m.new_chat_members)&&!m.left_chat_member&&!["/santa","/start","/close","/status","/help","/del"].includes(command(m.text)))return;
    const route=await forGroup(m.chat,m.from?.id);
    return make(route,m.from?.id,m.chat.title).message(m);
   }
@@ -200,6 +221,7 @@ export function makeRouter({api,kv,enqueue,random=Math.random}){
   await remember(u.id,route);
   return make(route,u.id,await label(route)).callback(q);
  }
+ async function chatMember(m){if(!groupChat(m?.chat))return;const route=await forGroup(m.chat,m.from?.id);if(!route.game)return;return make(route,route.game.owner,m.chat.title).chatMember(m);}
  async function membership(m){
   if(!groupChat(m?.chat)||!validUser(m.from?.id))return;
   const route=await forGroup(m.chat,m.from.id);
@@ -230,5 +252,5 @@ export function makeRouter({api,kv,enqueue,random=Math.random}){
   }
   if(page.cursor)await enqueue("reminderScan",{cursor:page.cursor});
  }
- return {message,callback,membership,notifyDraw:i=>scopedTask("notifyDraw",i),syncPanel:i=>scopedTask("syncPanel",i),autoDraw:i=>scopedTask("autoDraw",i),syncVote:i=>scopedTask("syncVote",i),cleanService,reminderTick,reminderScan};
+ return {message,callback,membership,chatMember,notifyDraw:i=>scopedTask("notifyDraw",i),syncPanel:i=>scopedTask("syncPanel",i),autoDraw:i=>scopedTask("autoDraw",i),syncVote:i=>scopedTask("syncVote",i),cleanService,reminderTick,reminderScan};
 }

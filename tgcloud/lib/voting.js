@@ -13,13 +13,19 @@ export function tally(g,total){
 }
 export function createVoting({api,kv,enqueue,get,mutate,say,isMember,groupPanel,botReady,askAdmin,owner,random=Math.random}){
  async function memberCount(group){try{const n=await api.getChatMemberCount({chat_id:group});return Number.isInteger(n)&&n>=2?n-1:null;}catch{return null;}}
+ async function checkedTally(g){
+  const total=await memberCount(g.group),votes={};let verified=true;
+  const entries=Object.entries(g.votes||{});for(let i=0;i<entries.length;i+=6)await Promise.all(entries.slice(i,i+6).map(async([id,value])=>{try{const m=await api.getChatMember({chat_id:g.group,user_id:Number(id)});if(!m.user?.is_bot&&(["member","administrator","creator"].includes(m.status)||m.status==="restricted"&&m.is_member===true))votes[id]=value;}catch{verified=false;}}));
+  return {...tally({...g,votes},total),verified};
+ }
  async function data(g){
-  const t=tally(g,await memberCount(g.group));
+  const t=await checkedTally(g);
   const participation=t.total?t.n+"/"+t.total+" ("+Math.round(t.n/t.total*100)+"%)":String(t.n);
   const rows=[];for(let i=0;i<g.options.length;i+=3)rows.push(g.options.slice(i,i+3).map(v=>button(v+" ₽","vote:"+g.id+":"+v)));
-  if(t.quorum&&!t.all)for(const v of t.winners)rows.push([button("✅ Запустить набор: "+v+" ₽","launch:"+g.id+":"+v)]);
+  const launchReady=t.total>=3&&t.quorum&&await eligible(g,t);
+  if(launchReady)for(const v of t.winners)rows.push([button("✅ Запустить набор: "+v+" ₽","launch:"+g.id+":"+v)]);
   const lines=g.options.map(v=>v+" ₽ — "+t.counts[v]+" ("+(t.n?Math.round(t.counts[v]/t.n*100):0)+"%)");
-  return {text:"🎄 Выбираем бюджет подарка\n\nПроголосовало: "+participation+"\n\n"+lines.join("\n")+"\n\nОдин голос на участника, его можно изменить. При 50% организатор может запустить лидирующую сумму. При 100% набор начнётся автоматически.",reply_markup:keyboard(...rows)};
+  return {text:"🎄 Выбираем бюджет подарка\n\nПроголосовало: "+participation+"\n\n"+lines.join("\n")+"\n\nОдин голос на участника, его можно изменить. При 50% организатор может запустить лидирующую сумму. При 100% и минимум 3 участниках набор может начаться автоматически."+(t.total===null||!t.verified?'\n\nНе удалось подтвердить число участников или голоса; повторите /santa.':t.total<3?'\n\nДля запуска регистрации нужно минимум 3 участника в группе. Пригласите ещё участника: панель обновится автоматически.':t.quorum&&!launchReady?'\n\nСостав группы или права изменились; обновите голосование.':''),reply_markup:keyboard(...rows)};
  }
  async function welcome(group){return say(group,"🎅 Тайный Санта здесь! Организатор, начни голосование за бюджет подарка командой /santa или кнопкой ниже.",keyboard([button("🗳 Начать голосование","pollstart")]));}
  async function publish(g){
@@ -57,17 +63,18 @@ export function createVoting({api,kv,enqueue,get,mutate,say,isMember,groupPanel,
   catch{try{await api.editMessageText({chat_id:g.group,message_id:mid,text:"🎄 Голосование завершено.",reply_markup:keyboard()});}catch{}}
  }
  async function eligible(g,t){
-  if(!t.total||t.total<3||!t.quorum)return false;
-  for(const uid of Object.keys(g.votes)){if(!await isMember(g.group,Number(uid)))return false;}
+  if(!t.verified||!t.total||t.total<3||!t.quorum||!await isMember(g.group,g.owner,true)||!await botReady(g.group))return false;
   return await memberCount(g.group)===t.total;
  }
  async function tryLaunch(snapshot,budget=null){
   const current=await get();
   if(current?.id!==snapshot.id||current.phase!=="voting")return {status:"closed"};
-  const t=tally(current,await memberCount(current.group));
+  const t=await checkedTally(current);
+  if(t.total===null||!t.verified)return {status:'verify'};
+  if(t.total<3)return {status:'minimum'};
   if(!t.quorum||(!t.all&&budget===null))return {status:"quorum"};
   if(!await eligible(current,t))return {status:"verify"};
-  const chosen=t.all?t.winners[0]:budget;
+  const chosen=budget===null?t.winners[0]:budget;
   if(!t.winners.includes(chosen))return {status:"leader"};
   const opened=await mutate(x=>{
    if(x?.id!==current.id||x.phase!=="voting"||x.revision!==current.revision)return null;
@@ -89,7 +96,7 @@ export function createVoting({api,kv,enqueue,get,mutate,say,isMember,groupPanel,
   if(latest?.id===g.id&&latest.phase==="voting"&&latest.revision!==g.revision&&attempt<5)try{await enqueue("syncVote",{game,attempt:attempt+1},{delay:2});}catch{}
  }
  async function handle(q,g,action,gameId,arg,reply){
-  if(!["vote","launch","pollstart","budget"].includes(action))return false;
+  if(!["vote","launch","pollstart","budget","refreshvote"].includes(action))return false;
   const u=q.from,chat=q.message?.chat;
   if(!chat||!["group","supergroup"].includes(chat.type)){await reply("Голосование только в группе");return true;}
   if(action==="pollstart"||action==="budget"){
@@ -100,12 +107,14 @@ export function createVoting({api,kv,enqueue,get,mutate,say,isMember,groupPanel,
   }
   if(!g||g.id!==gameId||g.phase!=="voting"||g.group!==chat.id||g.pollMessage!==q.message.message_id){await reply("Голосование уже закрыто");return true;}
   if(!await isMember(g.group,u.id)){await reply("Только участники группы");return true;}
+  if(action==='refreshvote'){await reply('Обновляю голосование');await syncVote({game:g.id});return true;}
   const budget=Number(arg);
   if(!g.options.includes(budget)){await reply("Неверная сумма");return true;}
   if(action==="launch"){
    if(u.id!==owner||!await isMember(g.group,u.id,true)){await reply("Только организатор");return true;}
    const r=await tryLaunch(g,budget);
-   await reply(r.status==="open"?"Набор открыт: "+r.budget+" ₽":r.status==="quorum"?"Нужно минимум 50% голосов":r.status==="leader"?"Выбери лидирующую сумму":"Голосование изменилось, попробуй снова");
+   await reply(r.status==='open'?'Регистрация открыта: '+r.budget+' ₽':r.status==='minimum'?'Для запуска нужно минимум 3 участника':r.status==='quorum'?'Нужно не менее 50% голосов':r.status==='leader'?'Выберите текущую лидирующую сумму':r.status==='verify'?'Не удалось подтвердить состав группы. Обновите голосование.':'Голосование изменилось; кнопки обновлены.');
+   if(r.status!=='open')await syncVote({game:g.id});
    return true;
   }
   const voted=await mutate(x=>{
@@ -123,5 +132,6 @@ export function createVoting({api,kv,enqueue,get,mutate,say,isMember,groupPanel,
   }
   return true;
  }
- return {welcome,start,publish,data,syncVote,cleanupPoll,handle};
+ async function membershipChanged(g){const current=await get();if(current?.id!==g.id||current.phase!=='voting'||!current.pollMessage)return;const r=await tryLaunch(current);if(r.status!=='open')await syncVote({game:current.id});}
+ return {welcome,start,publish,data,syncVote,cleanupPoll,handle,membershipChanged};
 }
