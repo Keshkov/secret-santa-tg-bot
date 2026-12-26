@@ -56,6 +56,14 @@ export function createVoting({api,kv,enqueue,get,mutate,say,isMember,groupPanel,
   });
   return poll?publish(poll):null;
  }
+ async function addOption(snapshot,uid,amount){
+  if(!Number.isInteger(amount)||amount<1||amount>100000||uid!==snapshot.owner||!await isMember(snapshot.group,uid,true))return {status:'closed'};
+  const updated=await mutate(g=>{if(g?.id!==snapshot.id||g.group!==snapshot.group||g.owner!==uid||g.phase!=='voting'||!Array.isArray(g.options)||g.options.includes(amount)||g.options.length>=12)return null;g.options=[...g.options,amount].sort((a,b)=>a-b);return g;});
+  const current=updated??await get();
+  if(current?.id!==snapshot.id||current.group!==snapshot.group||current.phase!=='voting'||current.owner!==uid)return {status:'closed'};
+  if(!current.options.includes(amount))return {status:'limit'};
+  return {status:updated?'added':'existing',panel:await publish(current)};
+ }
  async function cleanupPoll(g,field="oldPollMessage"){
   const mid=g?.[field];if(!Number.isInteger(mid))return;
   try{await api.unpinChatMessage({chat_id:g.group,message_id:mid});}catch{}
@@ -133,5 +141,5 @@ export function createVoting({api,kv,enqueue,get,mutate,say,isMember,groupPanel,
   return true;
  }
  async function membershipChanged(g){const current=await get();if(current?.id!==g.id||current.phase!=='voting'||!current.pollMessage)return;const r=await tryLaunch(current);if(r.status!=='open')await syncVote({game:current.id});}
- return {welcome,start,publish,data,syncVote,cleanupPoll,handle,membershipChanged};
+ return {welcome,start,addOption,publish,data,syncVote,cleanupPoll,handle,membershipChanged};
 }

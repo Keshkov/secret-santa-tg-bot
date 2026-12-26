@@ -146,14 +146,15 @@ export function makeBot({api,kv,enqueue,random=Math.random,owner=OWNER_ID}) {
     }
     if(m.from.id!==owner||!await isMember(m.chat.id,m.from.id,true)){ if(c==="/start"&&g?.group===m.chat.id&&g.phase!=="finished"&&await isMember(m.chat.id,m.from.id,true)&&await botReady(m.chat.id)){await clearAdminNotice(m.chat.id);return;} return say(m.chat.id,"Управлять игрой может организатор (администратор группы).");}
     if(c==="/santa"||c==="/start"){ if(!await botReady(m.chat.id))return askAdmin(m.chat.id); await clearAdminNotice(m.chat.id);
-      if(g&&g.phase!=="finished"){
-        if(g.group!==m.chat.id)return say(m.chat.id,"У бота уже есть активная игра в другой группе.");
-        if(g.phase==="drawn")return say(m.chat.id,"Жеребьёвка уже состоялась. Назначения сохранены. /status");if(g.phase==="voting")return voting.publish(g);
-        return publishGroupPanel(g,m);
-      }
       const parts=c==="/start"?["/santa"]:m.text.trim().split(/\s+/);
       const custom=parts.length===2?Number(parts[1]):null;
-      if(parts.length>2||(parts.length===2&&(!Number.isInteger(custom)||custom<1||custom>100000)))return say(m.chat.id,"Укажи /santa или /santa 1500 для дополнительного варианта.");
+      if(parts.length>2||(parts.length===2&&(!/^\d+$/.test(parts[1])||!Number.isInteger(custom)||custom<1||custom>100000)))return say(m.chat.id,"Используйте /santa или /santa 1500 (целая сумма от 1 до 100000 ₽).");
+      if(g&&g.phase!=="finished"){
+        if(g.group!==m.chat.id)return say(m.chat.id,"У бота уже есть активная игра в другой группе.");
+        if(g.phase==="drawn")return say(m.chat.id,"Жеребьёвка уже состоялась. Назначения сохранены. /status");if(g.phase==="voting"){if(custom===null)return voting.publish(g);const added=await voting.addOption(g,m.from.id,custom);if(added.status==="limit")return say(m.chat.id,"Достигнут лимит вариантов бюджета (12).");if(added.status==="closed")return say(m.chat.id,"Голосование уже завершено. /status");return added.panel;}
+        if(custom!==null)return say(m.chat.id,"Варианты бюджета добавляются только во время голосования.");
+        return publishGroupPanel(g,m);
+      }
       const result=await voting.start(m.chat.id,m.from.id,custom);
       if(!result)return say(m.chat.id,"Голосование уже начато. /status");
       return result;
