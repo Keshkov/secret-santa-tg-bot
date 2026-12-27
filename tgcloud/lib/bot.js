@@ -64,6 +64,7 @@ export function makeBot({api,kv,enqueue,random=Math.random,owner=OWNER_ID}) {
     return keyboard([{text:"🎅 Стать Тайным Сантой",url:"https://t.me/"+me.username+"?start=santa_"+g.id}]);
   }
   async function welcome(group){return voting.welcome(group);}
+  async function menuButton(g){try{const me=await api.getMe();if(typeof me?.username==="string"&&/^[A-Za-z0-9_]{5,32}$/.test(me.username))return keyboard([{text:"🏠 Моё меню",url:"https://t.me/"+me.username+"?start=menu_"+g.id}]);}catch{}return keyboard();}
   async function panelData(g) {
     let n=Object.keys(g.members).length;
     let verified=true;if(g.phase==="open"){n=0;const members=Object.values(g.members);for(let i=0;i<members.length;i+=6)await Promise.all(members.slice(i,i+6).map(async p=>{try{const x=await api.getChatMember({chat_id:g.group,user_id:p.id});if(!x.user?.is_bot&&(["member","administrator","creator"].includes(x.status)||x.status==="restricted"&&x.is_member===true))n++;}catch{verified=false;}}));}
@@ -71,7 +72,7 @@ export function makeBot({api,kv,enqueue,random=Math.random,owner=OWNER_ID}) {
     try{const total=await api.getChatMemberCount({chat_id:g.group}); if(verified&&Number.isInteger(total)&&total>=1)count=n+"/"+Math.max(n,total-1);}catch{}
     if(g.cancelled)return {text:"🎄 Тайный Санта\n\nНабор сброшен. Для новой игры выбери бюджет.",reply_markup:keyboard()};
     if(g.phase==="open")return {text:"🎄 Тайный Санта\n\nБюджет подарка: "+g.budget+" ₽ (ориентир).\nЖеребьёвка анонимная: только ты узнаешь, кому даришь.\n\nНажми кнопку, открой бота и пришли ссылку на свой ПВЗ Ozon или Wildberries.\nУчастников: "+count,reply_markup:await joinButton(g)};
-    return {text:"🎄 Тайный Санта\n\nБюджет подарка: "+g.budget+" ₽.\n"+(g.phase==="finished"?"🎉 Все подарки получены!":(g.autoDraw?"🎁 Все участники зарегистрировались. Жеребьёвка завершена автоматически.":"🎁 Жеребьёвка завершена.")+" Каждый участник получит назначение в личку.")+"\n\n"+progressText(g),reply_markup:keyboard()};
+    return {text:"🎄 Тайный Санта\n\nБюджет подарка: "+g.budget+" ₽.\n"+(g.phase==="finished"?"🎉 Все подарки получены!":(g.autoDraw?"🎁 Все участники зарегистрировались. Жеребьёвка завершена автоматически.":"🎁 Жеребьёвка завершена.")+" Каждый участник получит назначение в личку.")+"\n\n"+progressText(g),reply_markup:await menuButton(g)};
   }
   async function groupPanel(g,existingMessage=null) {
     // When a picker starts a game the greeting becomes the registration panel.
@@ -101,9 +102,46 @@ export function makeBot({api,kv,enqueue,random=Math.random,owner=OWNER_ID}) {
       throw Error("panel delivery not confirmed");
     }
   }
+  const positiveMessage=x=>Number.isSafeInteger(x)&&x>0;
+  async function finishDrawCleanup(g){
+    const r=g.drawPanel;if(r?.state!=="pinned"||r.cleanup!=="pending"||g.panel!==r.newPanel)return;
+    try{const chat=await api.getChat({chat_id:g.group});if(chat?.pinned_message?.message_id!==r.newPanel)return;}catch{return;}
+    const claim=await mutate(x=>{const p=x?.drawPanel;if(x?.id!==g.id||x.panel!==r.newPanel||p?.state!=="pinned"||p.cleanup!=="pending")return null;p.cleanup="attempted";return x;});
+    if(!claim)return;const old=r.oldPanel;let result="not_needed";
+    if(positiveMessage(old)&&old!==r.newPanel){
+      let unpinned=false;try{unpinned=await api.unpinChatMessage({chat_id:g.group,message_id:old})===true;}catch{}
+      try{const deleted=await api.deleteMessage({chat_id:g.group,message_id:old});result=deleted===true?"deleted":unpinned?"unpinned_only":"unknown";}
+      catch(e){const detail=String(e?.description||e?.message||"");result=/message to delete not found/i.test(detail)?"not_found":unpinned?"unpinned_only":"unknown";}
+    }
+    await mutate(x=>{const p=x?.drawPanel;if(x?.id!==g.id||x.panel!==r.newPanel||p?.cleanup!=="attempted")return null;p.cleanup=result;return x;});
+  }
+  async function ensureDrawPanel(g){
+    let r=g.drawPanel;if(!r||g.phase!=="drawn")return;
+    if(r.state==="ready"){
+      if(r.requireOldPin){let exact=false;try{const me=await api.getMe(),chat=await api.getChat({chat_id:g.group});exact=g.panel===r.oldPanel&&chat?.pinned_message?.message_id===r.oldPanel&&chat.pinned_message.from?.id===me.id;}catch{}if(!exact){await mutate(x=>{if(x?.id!==g.id||x.drawPanel?.state!=="ready"||!x.drawPanel.requireOldPin)return null;x.drawPanel.state="blocked";return x;});return;}}
+      const body=await panelData(g);if(!body.reply_markup.inline_keyboard.length)return;
+      const claim=await mutate(x=>{if(x?.id!==g.id||x.phase!=="drawn"||x.drawPanel?.state!=="ready")return null;x.drawPanel.state="sending";return x;});
+      if(!claim)return;
+      let mid;try{const result=await say(g.group,body.text,body.reply_markup);mid=result?.message_id;}catch{}
+      if(!positiveMessage(mid)||mid===claim.drawPanel.oldPanel){await mutate(x=>{if(x?.id!==g.id||x.drawPanel?.state!=="sending")return null;x.drawPanel.state="unknown";return x;});return;}
+      const sent=await mutate(x=>{if(x?.id!==g.id||x.drawPanel?.state!=="sending")return null;x.drawPanel.state="sent";x.drawPanel.newPanel=mid;return x;});
+      if(!sent)return;r=sent.drawPanel;g=sent;
+    }
+    if(r.state==="sent"&&positiveMessage(r.newPanel)){
+      // The exact known message may be pinned again safely; never send another panel.
+      let verified=false;try{const chat=await api.getChat({chat_id:g.group});verified=chat?.pinned_message?.message_id===r.newPanel;}catch{}
+      if(!verified){try{await api.pinChatMessage({chat_id:g.group,message_id:r.newPanel,disable_notification:true});}catch{}try{const chat=await api.getChat({chat_id:g.group});verified=chat?.pinned_message?.message_id===r.newPanel;}catch{}}
+      if(!verified)return;
+      const saved=await mutate(x=>{const p=x?.drawPanel;if(x?.id!==g.id||x.phase!=="drawn"||p?.state!=="sent"||p.newPanel!==r.newPanel||((x.panel??null)!==r.oldPanel))return null;x.panel=r.newPanel;p.state="pinned";p.cleanup="pending";return x;});
+      if(!saved)return;g=saved;r=saved.drawPanel;
+    }
+    if(r.state==="pinned")await finishDrawCleanup(g);
+  }
   async function syncPanel({game,attempt=0}) {
-    const g=await get();
-    if(!g||g.id!==game||!g.panel)return;
+    let g=await get();
+    if(!g||g.id!==game)return;
+    if(g.phase==="drawn"&&g.drawPanel){await ensureDrawPanel(g);g=await get();if(!g||g.id!==game)return;}
+    if(!g.panel)return;
     const data=await panelData(g);
     try{await api.editMessageText({chat_id:g.group,message_id:g.panel,...data,link_preview_options:{is_disabled:true}});}
     catch(e){
@@ -121,7 +159,7 @@ export function makeBot({api,kv,enqueue,random=Math.random,owner=OWNER_ID}) {
     const p=g.members[g.links[uid]];
     if(!p) return say(uid,"Получатель не найден. Обратись к организатору.");
     let text=(g.groupTitle?"🎄 "+g.groupTitle+"\n\n":"")+"🎁 Твой получатель: "+display(p)+"\nПВЗ "+(pickupMarketplace(p)||marketplaceForLink(p.link)||"маркетплейса")+": "+(pickupAddressText(p)||p.link)+"\nБюджет: "+g.budget+" ₽.\n\nЗакажи и оплати подарок на этот ПВЗ. Когда заказ готов к выдаче, нажми кнопку и пришли только штрихкод/QR-код или код получения именно этого подарка. Не пересылай общий код, если он позволяет получить другие твои заказы.";
-    if(pickupAddressText(p))text+="\n\nПеред заказом найди и сверь публичный адрес ПВЗ в приложении выбранной площадки. Бот адрес не проверял.";if(p.wish)text+="\n\n💭 Пожелания: "+p.wish; const rows=[];if(!ordered(g,uid))rows.push([button("🛍 Подарок заказан","ordered:"+g.id)]);if(canChangePickup(g,uid)){const r=g.pvzChanges?.[uid];if(r?.status==="pending")text+="\n\nЗапрос другого ПВЗ отправлен. Дождись ответа перед заказом.";else rows.push([button("📍 Запросить другой ПВЗ","pvzreq:"+g.id+":"+(r?.seq||0))]);}rows.push([button("📦 Отправить штрихкод","code:"+g.id)],[homeKey(g)]);await say(uid,text,keyboard(...rows));
+    if(pickupAddressText(p))text+="\n\nПеред заказом найди и сверь публичный адрес ПВЗ в приложении выбранной площадки. Бот адрес не проверял.";if(p.wish)text+="\n\n💭 Пожелания: "+p.wish; const rows=[];if(!ordered(g,uid))rows.push([button("🛍 Подарок заказан","ordered:"+g.id)]);if(canChangePickup(g,uid)){const r=g.pvzChanges?.[uid];if(r?.status==="pending")text+="\n\nЗапрос другого ПВЗ отправлен. Дождись ответа перед заказом.";else rows.push([button("📍 Запросить другой ПВЗ","pvzreq:"+g.id+":"+(r?.seq||0))]);}rows.push([button("🎁 Отправить подарок","code:"+g.id)],[homeKey(g)]);await say(uid,text,keyboard(...rows));
     await mutate(x=>{if(x?.id!==g.id||x.phase!=="drawn")return null;x.notified[uid]=true;return x;});
   }
   async function roster(g) {
@@ -188,13 +226,12 @@ export function makeBot({api,kv,enqueue,random=Math.random,owner=OWNER_ID}) {
   async function commitDraw(g,automatic=false) {
     return mutate(x=>{
       if(x?.id!==g.id||x.phase!=="open"||x.revision!==g.revision||!x.members[x.owner]||Object.keys(x.members).length<3)return null;
-      x.links=shuffledCycle(Object.values(x.members).map(p=>p.id),random);x.phase="drawn";x.autoDraw=automatic;return x;
+      x.links=shuffledCycle(Object.values(x.members).map(p=>p.id),random);x.phase="drawn";x.autoDraw=automatic;x.drawPanel={state:"ready",oldPanel:x.panel??null};return x;
     });
   }
   async function afterDraw(actual) {
     try{await enqueue("notifyDraw",{game:actual.id,cursor:0});}catch{/* /mine remains available */}
-    if(actual.panel){await syncPanel({game:actual.id});return;}
-    return say(actual.group,(actual.autoDraw?"🎁 Все участники зарегистрировались. Жеребьёвка завершена автоматически!":"🎁 Жеребьёвка завершена!")+" Каждый получит назначение в личку. Если сообщение не пришло, открой бота и нажми /mine. Общий прогресс — /status.");
+    await syncPanel({game:actual.id});
   }
   async function fullCount(g) {
     if(!g||g.phase!=="open"||!g.members[g.owner])return false;
@@ -204,7 +241,7 @@ export function makeBot({api,kv,enqueue,random=Math.random,owner=OWNER_ID}) {
   }
   async function autoDraw({game}) {
     const g=await get();
-    if(g?.id!==game||!await fullCount(g))return;
+    if(g?.id!==game)return;if(g.phase==="drawn"&&g.drawPanel){await syncPanel({game:g.id});return;}if(!await fullCount(g))return;
     // Count includes the bot. Every registered person must still be a group member.
     // Other bots or unavailable membership checks make automatic draw fail closed.
     if(!await isMember(g.group,g.owner,true))return;
@@ -278,7 +315,7 @@ export function makeBot({api,kv,enqueue,random=Math.random,owner=OWNER_ID}) {
     const saved=await mutate(x=>{const q=pendingPickup(x,uid);if(x?.id!==g.id||!q||q.seq!==r.seq||ownGiver(x,uid)!==giver||pickupIdentity(x.members[uid])!==p.prior)return null;const m=x.members[uid];delete m.link;delete m.delivery;if(p.link)m.link=p.link;else m.delivery=p.delivery;x.pvzChanges[giver].status="completed";return x;});
     await kv.compareAndSwap(key,claim,{game:g.id,seq:r.seq,step:"done"},{ttl:1});
     if(!saved){await reply("ПВЗ уже нельзя изменить");return say(uid,"Прежний ПВЗ сохранён. Запрос устарел или подарок уже заказан.",keyboard([homeKey(g)]));}
-    let deliveryConfirmed=true;try{await say(giver,"📍 Получатель подтвердил другой ПВЗ. Открой назначение и проверь новый пункт перед заказом.",keyboard([button("🎁 Кому дарю","assignment:"+g.id)]));}catch{deliveryConfirmed=false;}
+    let deliveryConfirmed=true;try{await say(giver,"📍 Получатель подтвердил другой ПВЗ. Открой назначение и проверь новый пункт перед заказом.",keyboard([button("👤 Кому дарю","assignment:"+g.id)]));}catch{deliveryConfirmed=false;}
     await reply("ПВЗ изменён");return say(uid,"✅ Новый ПВЗ сохранён."+(deliveryConfirmed?" Тайный Санта уведомлён.":" Доставка уведомления не подтверждена; Санта увидит новый ПВЗ в назначении."),keyboard([homeKey(g)]));
   }
   async function changePickupInput(g,u,m){
@@ -334,7 +371,7 @@ export function makeBot({api,kv,enqueue,random=Math.random,owner=OWNER_ID}) {
     }
     if(action==="draw"){
       if(q.message?.chat?.id!==g.group||u.id!==g.owner||u.id!==owner||!await isMember(g.group,u.id,true)){await reply("Только организатор");return;}
-      if(g.phase!=="open"){await reply("Жеребьёвка уже состоялась");return;} if(String(g.revision)!==arg){await reply("Список изменился. Повтори /close");return;}
+      if(g.phase!=="open"){await reply("Жеребьёвка уже состоялась");if(g.phase==="drawn"&&g.drawPanel)await syncPanel({game:g.id});return;} if(String(g.revision)!==arg){await reply("Список изменился. Повтори /close");return;}
       const actual=await commitDraw(g,false);
       if(!actual){await reply("Набор изменился или уже завершён");return;}
       await reply("Готово!");try{await api.deleteMessage({chat_id:g.group,message_id:q.message.message_id});}catch{}

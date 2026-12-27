@@ -35,10 +35,10 @@ export function createExperience({api,kv,enqueue,get,mutate,say,syncPanel,startJ
       return say(uid,"🎉 Игра завершена! Спасибо за участие.",keyboard(...rows,[gamesKey()]));
     }
     const giver=ownGiver(g,uid);
-    const rows=[[button("🎁 Кому дарю","assignment:"+g.id),button("📍 Мой ПВЗ","pvz:"+g.id)],[button("✍️ Пожелания","wish:"+g.id)]];
+    const rows=[[button("📍 Мой ПВЗ","pvz:"+g.id),button("✍️ Пожелания","wish:"+g.id)]];
     const request=pendingPickup(g,uid);if(request)rows.push([button("📍 Санта просит другой ПВЗ","pvzchange:"+g.id+":"+request.seq)]);
     if(!ordered(g,uid))rows.push([button("🛍 Подарок заказан","ordered:"+g.id)]);
-    rows.push([button("📦 Отправить код","code:"+g.id)]);
+    rows.push([button("👤 Кому дарю","assignment:"+g.id)],[button("🎁 Отправить подарок","code:"+g.id)]);
     if(giver&&g.sent[giver]&&!g.received[uid])rows.push([button("🔄 Запросить новый код","newcode:"+g.id),button("✅ Подарок получен","received:"+g.id)]);
     if(g.received[uid]&&!g.thanks?.[uid])rows.push([button("💌 Поблагодарить Санту","thanks:"+g.id)]);if(g.received[uid]&&!g.thanksGroup?.[uid])rows.push([button("💌 Спасибо в группу","thanksgroup:"+g.id)]);
     rows.push([button(g.reminderMuted?.[uid]?"🔔 Включить напоминания":"🔕 Выключить напоминания","reminders:"+g.id)],[gamesKey()]);
