@@ -249,7 +249,7 @@ export function makeBot({api,kv,enqueue,random=Math.random,owner=OWNER_ID}) {
        if(!["wb","oz"].includes(arg)||p.step==="wish"||p.step==="claimed"){await reply("Действие недоступно");return;}
        const next={game:g.id,step:"address",marketplace:arg==="wb"?"Wildberries":"Ozon",...(typeof p.wish==="string"?{wish:p.wish}:{})};
        if(!(await kv.compareAndSwap(k,p,next,{ttl:1800})).ok){await reply("Шаг изменился");return;}
-       await reply("Вставь адрес ПВЗ");return say(u.id,"Вставь точный публичный адрес ПВЗ "+next.marketplace+": город, улица, дом (через запятые). Не домашний адрес, не телефон, не код.");
+       await reply("Вставь адрес ПВЗ");return say(u.id,"Вставь публичный адрес ПВЗ "+next.marketplace+" обычным текстом, как он указан в приложении. Не домашний адрес, не телефон, не код.");
       }
       if(p.step!=="addressConfirm"||String(p.mid)!==arg){await reply("Подтверждение устарело");return;}
       if(action==="addrcancel"){
@@ -393,7 +393,7 @@ export function makeBot({api,kv,enqueue,random=Math.random,owner=OWNER_ID}) {
       if(pending?.game!==g.id)return say(u.id,"Нажми кнопку регистрации в группе.");
       if(pending.step==="address"){
        if(!await isMember(g.group,u.id))return say(u.id,"Нет доступа к группе.");
-       const address=parsePickupAddress(m.text);if(!address)return say(u.id,"Нужен публичный адрес ПВЗ: город, улица, дом через запятые. Без ссылок, телефона, кодов и личных данных.");
+       const address=parsePickupAddress(m.text);if(!address)return say(u.id,"Нужен публичный адрес ПВЗ обычным текстом. Без ссылок, телефона, кодов и личных данных.");
        if(!Number.isSafeInteger(m.message_id))return;
        const next={...pending,step:"addressConfirm",address,mid:m.message_id,prior:pickupIdentity(g.members[u.id])};
        if(!(await kv.compareAndSwap("santa:join:"+u.id,pending,next,{ttl:1800})).ok)return;
@@ -401,7 +401,7 @@ export function makeBot({api,kv,enqueue,random=Math.random,owner=OWNER_ID}) {
       }
       if(pending.step==="addressConfirm"||pending.step==="claimed")return say(u.id,"Подтверди или отмени адрес в сообщении выше.");
       const link=pickupLink(m.text);
-      if(!link)return say(u.id,"Нужна HTTPS-ссылка на конкретный ПВЗ Ozon или Wildberries.\n\n"+pickupGuide,keyboard(...addressRows(g)));
+      if(!link)return say(u.id,"Пришли HTTPS-ссылку на ПВЗ Ozon или Wildberries, либо выбери площадку ниже и отправь адрес обычным текстом.\n\n"+pickupGuide,keyboard(...addressRows(g)));
       if(!await isMember(g.group,u.id))return say(u.id,"Нет доступа к группе.");
       return savePickup(g,u,pending,link);
     }
