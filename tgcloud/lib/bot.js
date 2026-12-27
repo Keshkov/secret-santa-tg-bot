@@ -237,7 +237,7 @@ export function makeBot({api,kv,enqueue,random=Math.random,owner=OWNER_ID}) {
     return "✅ Запрос отправлен твоему Тайному Санте. Как только он пришлёт новый код, бот передаст его тебе.";
   }
   const replaceKey=uid=>"santa:replace:"+uid;
-  const replacementRows=(g,r)=>keyboard([button("🟣 Адрес ПВЗ Wildberries","repaddr:"+g.id+":"+r.seq+"-wb"),button("🔵 Адрес ПВЗ Ozon","repaddr:"+g.id+":"+r.seq+"-oz")],[button("Отмена","repcancel:"+g.id+":"+r.seq)]);
+  const replacementRows=(g,r)=>keyboard([button("🔵 Адрес ПВЗ Ozon","repaddr:"+g.id+":"+r.seq+"-oz"),button("🟣 Адрес ПВЗ Wildberries","repaddr:"+g.id+":"+r.seq+"-wb")],[button("Отмена","repcancel:"+g.id+":"+r.seq)]);
   async function changePickupAction(g,u,action,arg,reply){
     const uid=u.id;if(!await isMember(g.group,uid)){await reply("Нет доступа");return;}
     if(g.phase!=="drawn"){await reply("Недоступно");return;}
