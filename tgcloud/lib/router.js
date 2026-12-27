@@ -102,7 +102,7 @@ export function makeRouter({api,kv,enqueue,random=Math.random}){
   return {...params,text,parse_mode:'HTML',link_preview_options:{is_disabled:true}};
  }
  // Only an authenticated callback from our own private inline menu can be edited.
- const NAV=new Set(["menu","wish","editwish","skipwish","pvz","editpvz","addr","addrcancel","addrconfirm","pvzreq","pvzchange","repaddr","repconfirm","repcancel","select","groups","groupsmore","assignment","ordered","reminders","leave","leaveconfirm","leaveback","thanks","thanksgroup"]);
+ const NAV=new Set(["menu","wish","editwish","skipwish","pvz","editpvz","addr","addrcancel","addrconfirm","pvzreq","pvzchange","repaddr","repconfirm","repcancel","select","groups","groupsmore","assignment","ordered","reminders","leave","leaveconfirm","leaveback","thanks","thanksgroup","thanksnamed"]);
  async function navigationEdit(q,params,route=null){
   const m=q?.message,uid=q?.from?.id,action=String(q?.data||"").split(":")[0];
   if(!NAV.has(action)||!validUser(uid)||q.from.is_bot||params?.chat_id!==uid||m?.chat?.type!=="private"||m.chat.id!==uid||!Number.isSafeInteger(m.message_id)||m.message_id<=0||!m.from?.is_bot||!Number.isSafeInteger(m.from.id)||!Array.isArray(m.reply_markup?.inline_keyboard)||!m.reply_markup.inline_keyboard.some(row=>Array.isArray(row)&&row.some(b=>b.callback_data===q.data))||typeof params.text!=="string"||params.reply_markup&&!Array.isArray(params.reply_markup.inline_keyboard))return null;

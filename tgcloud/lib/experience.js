@@ -1,5 +1,5 @@
 import {pickupGuide,addressRows,pickupMarketplace,pickupAddressText} from "./pickupHelp.js";
-import {marketplaceForLink} from "./game.js";
+import {marketplaceForLink,display} from "./game.js";
 const button=(text,callback_data)=>({text,callback_data});
 const keyboard=(...rows)=>({inline_keyboard:rows});
 export const NO_PARTICIPATION="Ты пока не участвуешь. Нажми кнопку «🎅 Стать Тайным Сантой» в группе.";
@@ -120,8 +120,19 @@ export function createExperience({api,kv,enqueue,get,mutate,say,syncPanel,startJ
       const group=action==="thanksgroup";
       await reply("Спасибо");
       if(!thanksGiver(g,uid)||(group?g.thanksGroup?.[uid]:g.thanks?.[uid])){await say(uid,"Благодарность уже отправлена или подарок ещё не получен.");return true;}
-      await kv.set("santa:thanks:"+uid,{game:g.id,scope:group?"group":"private"},{ttl:1800});
-      await say(uid,group?"💌 Пришли короткое спасибо или фото подарка. Бот опубликует его анонимно в группе. Не добавляй имя, лицо или другие данные, по которым тебя можно узнать.":"💌 Пришли короткое спасибо или фото подарка. Бот передаст его только твоему Санте без пересылки имени. Не добавляй личные данные.",keyboard([homeKey(g)]));return true;
+      if(group){
+        if(!await isMember(g.group,uid)){await say(uid,"Нет доступа к группе.");return true;}
+        await kv.set("santa:thanks:"+uid,{game:g.id,scope:"group",visibility:"named",stage:"notice"},{ttl:1800});
+        await say(uid,"💌 Благодарность будет опубликована в группе от твоего имени: "+display(g.members[uid])+". Кто твой Тайный Санта, останется тайной. Хочешь поблагодарить публично?",keyboard([button("Опубликовать от моего имени","thanksnamed:"+g.id)],[homeKey(g)]));return true;
+      }
+      await kv.set("santa:thanks:"+uid,{game:g.id,scope:"private"},{ttl:1800});
+      await say(uid,"💌 Пришли короткое спасибо или фото подарка. Бот передаст его только твоему Санте без пересылки имени. Не добавляй личные данные.",keyboard([homeKey(g)]));return true;
+    }
+    if(action==="thanksnamed"){
+      const key="santa:thanks:"+uid,p=await kv.get(key,{consistent:true});
+      if(!g.members[uid]||!thanksGiver(g,uid)||g.thanksGroup?.[uid]||p?.game!==g.id||p.scope!=="group"||p.visibility!=="named"||p.stage!=="notice"||!await isMember(g.group,uid)){await reply("Подтверждение устарело");return true;}
+      if(!(await kv.compareAndSwap(key,p,{...p,stage:"content"},{ttl:1800})).ok){await reply("Подтверждение устарело");return true;}
+      await reply("От твоего имени");await say(uid,"💌 Пришли короткое спасибо или фото подарка. В группе будет видно твоё имя; личность Санты не раскрывается. Не добавляй личные данные или документы.",keyboard([homeKey(g)]));return true;
     }
     if(g.phase!=="drawn"||!g.members[uid])return false;
     if(action==="assignment"){await reply("Твой получатель");await mine(g,uid);return true;}
@@ -136,21 +147,25 @@ export function createExperience({api,kv,enqueue,get,mutate,say,syncPanel,startJ
     if(!g)return false;const uid=u.id;
     const pending=await kv.get("santa:thanks:"+uid,{consistent:true});
     const target=thanksGiver(g,uid);
-    if(target&&pending?.game===g.id){
+    if(target&&pending?.game===g.id&&["group","private"].includes(pending.scope)){
       const group=pending.scope==="group",key=group?"thanksGroup":"thanks",destination=group?g.group:target;
+      const named=group&&pending.visibility==="named";
+      if(named&&pending.stage!=="content"){await say(uid,pending.stage==="notice"?"Сначала подтверди публикацию от своего имени в сообщении выше.":"Благодарность уже обрабатывается.");return true;}
+      if(group&&!await isMember(g.group,uid)){await say(uid,"Нет доступа к группе.");return true;}
       const photo=Array.isArray(m.photo)&&m.photo.length>0;
       const validText=typeof m.text==="string"&&m.text.trim().length>0&&m.text.trim().length<=500&&!m.text.startsWith("/");
       if(!validText&&!photo){await say(uid,"Пришли текст до 500 символов или одно фото.");return true;}
-      const claimed=await mutate(x=>{if(x?.id!==g.id||thanksGiver(x,uid)!==target||x[key]?.[uid])return null;x[key]=x[key]||{};x[key][uid]="pending";return x;});
+      const claimed=await mutate(x=>{if(x?.id!==g.id||thanksGiver(x,uid)!==target||x[key]?.[uid]||!x.members[uid])return null;x[key]=x[key]||{};x[key][uid]="pending";return x;});
       if(!claimed){await say(uid,"Благодарность уже отправлена или недоступна.");return true;}
+      const label=named?"💌 Благодарность за подарок Санте от "+display(claimed.members[uid]):"💌 Анонимная благодарность";
       try {
-        if(group&&validText)await say(destination,"💌 Анонимная благодарность\n\n"+m.text.trim());
-        else await api.copyMessage({chat_id:destination,from_chat_id:uid,message_id:m.message_id,...(photo?{caption:group?"💌 Анонимная благодарность":"💌 Спасибо от получателя подарка!"}:{})});
+        if(group&&validText)await say(destination,label+"\n\n"+m.text.trim());
+        else await api.copyMessage({chat_id:destination,from_chat_id:uid,message_id:m.message_id,...(photo?{caption:group?label:"💌 Спасибо от получателя подарка!"}:{})});
       }
       catch {await say(uid,"Доставка благодарности не подтверждена.");return true;}
       await mutate(x=>{if(x?.id!==g.id||x[key]?.[uid]!=="pending")return null;x[key][uid]=true;return x;});
-      await kv.delete("santa:thanks:"+uid);
-      await say(uid,group?"💌 Анонимная благодарность опубликована в группе!":"💌 Спасибо передано твоему Санте!",keyboard([homeKey(g)]));return true;
+      await kv.compareAndSwap("santa:thanks:"+uid,pending,{game:g.id,stage:"done"},{ttl:1});
+      await say(uid,group?(named?"💌 Благодарность от твоего имени опубликована в группе!":"💌 Анонимная благодарность опубликована в группе!"):"💌 Спасибо передано твоему Санте!",keyboard([homeKey(g)]));return true;
     }
     if(g.phase!=="open")return false;
     const join=await kv.get("santa:join:"+uid,{consistent:true});
