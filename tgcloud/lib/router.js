@@ -1,4 +1,5 @@
 import {pickupGuide} from "./pickupHelp.js";
+import {NO_PARTICIPATION} from "./experience.js";
 // Route every update/task to an isolated group game. Legacy game remains in its original key.
 import {makeBot} from "./bot.js";
 const LEGACY="santa:game";
@@ -78,7 +79,7 @@ export function makeRouter({api,kv,enqueue,random=Math.random}){
   };
  }
  async function privateGroupContext(route,params){
-  if(!route.game?.id||!validGroup(route.group)||!validUser(params?.chat_id)||typeof params.text!=='string'||params.parse_mode)return params;
+  if(!route.game?.id||!validGroup(route.group)||!validUser(params?.chat_id)||typeof params.text!=='string'||params.parse_mode||params.text===NO_PARTICIPATION)return params;
   if(!await isMember(route.group,params.chat_id))return params;
   let chat=null;try{chat=await api.getChat({chat_id:route.group});}catch{}
   const title=titleOf(chat?.title)||titleOf(route.game.groupTitle)||titleOf(route.chatTitle);
@@ -167,8 +168,15 @@ export function makeRouter({api,kv,enqueue,random=Math.random}){
    await kv.set("santa:groupsCursor:"+uid,page.cursor,{ttl:600});
    rows.push([{text:"Дальше ›",callback_data:"groupsmore"}]);
   }else await kv.delete("santa:groupsCursor:"+uid);
-  const params=rows.length?{chat_id:uid,text:"🎅 Твои игры. Выбери нужную группу:",reply_markup:keyboard(rows)}:{chat_id:uid,text:"У тебя пока нет игр. Вступи через кнопку регистрации в группе."};
+  const params=rows.length?{chat_id:uid,text:"🎅 Твои игры. Выбери нужную группу:",reply_markup:keyboard(rows)}:{chat_id:uid,text:NO_PARTICIPATION};
   return await navigationEdit(q,params)||api.sendMessage(params);
+ }
+ async function registeredMenu(uid,m,q=null){
+  const context=await get("santa:context:"+uid),current=await byGame(context?.game);
+  if(current?.game?.members?.[uid]&&!current.game.cancelled){await remember(uid,current);return make(current,uid,await label(current),q).message(m);}
+  const page=await userRoutes(uid,20);
+  if(page.found.length===1&&!page.cursor){const r=page.found[0];await remember(uid,r);return make(r,uid,await label(r),q).message(m);}
+  return listGames(uid,false,q);
  }
  async function activeRoute(uid,m=null){
   if(Number.isInteger(m?.reply_to_message?.message_id)){
@@ -207,6 +215,7 @@ export function makeRouter({api,kv,enqueue,random=Math.random}){
   if(c==="/help"||String(m.text||"").trim()==="❔ Помощь")return help(uid);
   if(["/start","/menu","/groups"].includes(c))await installHelpKeyboard(uid);
   if(c==="/groups")return listGames(uid);
+  if(c==="/menu")return registeredMenu(uid,m);
   const arg=c==="/start"?(m.text||"").trim().split(/\s+/)[1]:null;
   if(arg?.startsWith("santa_")){
    const route=await byGame(arg.slice(6));
@@ -240,6 +249,7 @@ export function makeRouter({api,kv,enqueue,random=Math.random}){
   if(chat.type!=="private"||chat.id!==u.id)return;
   if(action==="groups"||action==="groupsmore"){try{await api.answerCallbackQuery({callback_query_id:q.id,text:"Твои игры"});}catch{}return listGames(u.id,action==="groupsmore",q);}
   const route=await byGame(id);
+  if(action==="menu"&&(!route?.game?.members?.[u.id]||route.game.cancelled)){try{await api.answerCallbackQuery({callback_query_id:q.id,text:"Меню"});}catch{}return registeredMenu(u.id,{chat,from:u,text:"/menu"},q);}
   if(!route||(!route.game.members[u.id]&&!await isMember(route.group,u.id))){
    try{await api.answerCallbackQuery({callback_query_id:q.id,text:"Игра недоступна"});}catch{}return;
   }

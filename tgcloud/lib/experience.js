@@ -2,6 +2,7 @@ import {pickupGuide,addressRows,pickupMarketplace,pickupAddressText} from "./pic
 import {marketplaceForLink} from "./game.js";
 const button=(text,callback_data)=>({text,callback_data});
 const keyboard=(...rows)=>({inline_keyboard:rows});
+export const NO_PARTICIPATION="Ты пока не участвуешь. Нажми кнопку «🎅 Стать Тайным Сантой» в группе.";
 export const homeKey=g=>button("🏠 Моё меню","menu:"+g.id); const gamesKey=()=>button("🎄 Другие игры","groups");
 export const ownGiver=(g,uid)=>Number(Object.keys(g?.links||{}).find(k=>String(g.links[k])===String(uid)))||null;
 export const ordered=(g,uid)=>!!(g.ordered?.[uid]||g.sent?.[uid]);
@@ -18,11 +19,16 @@ export function thanksGiver(g,uid){
   return null;
 }
 export function createExperience({api,kv,enqueue,get,mutate,say,syncPanel,startJoin,mine,isMember}) {
+  async function clearJoinDraft(g,uid){
+    if(!g||g.phase!=="open")return;
+    const key="santa:join:"+uid,p=await kv.get(key,{consistent:true});
+    if(p?.game===g.id&&p.step!=="claimed")await kv.compareAndSwap(key,p,{game:g.id,step:"wishDone"},{ttl:1});
+  }
   async function personalMenu(g,uid) {
-    if(!g||!g.members[uid])return say(uid,"Ты пока не участвуешь. Нажми кнопку в группе.");
+    if(!g||!g.members[uid])return say(uid,NO_PARTICIPATION);
     if(g.phase==="open")return say(uid,(g.groupTitle?"🎄 "+g.groupTitle+"\n\n":"")+"🎄 Ты в игре! Бюджет: "+g.budget+" ₽.\nНабор продолжается.",keyboard(
       [button("📍 Мой ПВЗ","pvz:"+g.id),button("✍️ Пожелания","wish:"+g.id)],
-      [button("Изменить ПВЗ","editpvz:"+g.id),button("Изменить пожелание","editwish:"+g.id)],[button("Отменить участие","leave:"+g.id)],[gamesKey()]));
+      [button("Отменить участие","leave:"+g.id)],[gamesKey()]));
     if(g.phase==="finished"){
       if(g.cancelled)return say(uid,"Игра сброшена. Нажми кнопку нового набора в группе.");
       const rows=[];if(thanksGiver(g,uid)&&!g.thanks?.[uid])rows.push([button("💌 Поблагодарить Санту","thanks:"+g.id)]);if(g.received[uid]&&!g.thanksGroup?.[uid])rows.push([button("💌 Спасибо в группу","thanksgroup:"+g.id)]);
@@ -41,7 +47,7 @@ export function createExperience({api,kv,enqueue,get,mutate,say,syncPanel,startJ
   async function cancelMember(g,uid) {
     const cancelled=await mutate(x=>{if(x?.id!==g.id||x.phase!=="open"||!x.members[uid])return null;delete x.members[uid];return x;});
     if(!cancelled)return say(uid,"Набор уже завершён или ты не участвовал.");
-    await syncPanel({game:g.id});
+    await clearJoinDraft(cancelled,uid);await syncPanel({game:g.id});
     return say(uid,"Участие отменено. До жеребьёвки можно записаться заново.");
   }
   async function markOrdered(g,uid) {
@@ -52,7 +58,7 @@ export function createExperience({api,kv,enqueue,get,mutate,say,syncPanel,startJ
   async function privateAction(g,u,action,reply) {
     const uid=u.id;
     if(action==="menu"){
-      await reply("Меню");await kv.delete("santa:thanks:"+uid);
+      await reply("Меню");await clearJoinDraft(g,uid);await kv.delete("santa:thanks:"+uid);
       await personalMenu(g,uid);return true;
     }
     if(action==="wish"&&g.members[uid]&&["open","drawn"].includes(g.phase)){
@@ -67,7 +73,7 @@ export function createExperience({api,kv,enqueue,get,mutate,say,syncPanel,startJ
       if(!await isMember(g.group,uid)){await reply("Нет доступа");return true;}
       await kv.set("santa:join:"+uid,{game:g.id,step:"wish",editing:!!g.members[uid]},{ttl:1800});
       await reply("Пожелания");
-      await say(uid,"✍️ Напиши пожелания к подарку (до 300 символов). Не указывай домашний адрес или личные данные. Если пожеланий нет, нажми «Пропустить».",keyboard([button("Пропустить","skipwish:"+g.id)]));return true;
+      await say(uid,"✍️ Напиши пожелания к подарку (до 300 символов). Не указывай домашний адрес или личные данные. Если пожеланий нет, нажми «Пропустить».",keyboard([button("Пропустить","skipwish:"+g.id)],...(g.members[uid]?[[homeKey(g)]]:[])));return true;
     }
     if(action==="skipwish"&&g.phase==="open"){
       const pending=await kv.get("santa:join:"+uid,{consistent:true});
@@ -162,5 +168,5 @@ export function createExperience({api,kv,enqueue,get,mutate,say,syncPanel,startJ
     if(claimed)try{await say(uid,"🔔 Тайный Санта"+(g.groupTitle?" · "+g.groupTitle:"")+"\n\n"+reminders.join("\n\n"),keyboard([homeKey(g)]));}catch{}
     if(cursor+1<ids.length)await enqueue("reminderTick",{game:g.id,cursor:cursor+1,day:today},{delay:1});
   }
-  return {personalMenu,cancelMember,privateAction,privateInput,reminderTick};
+  return {clearJoinDraft,personalMenu,cancelMember,privateAction,privateInput,reminderTick};
 }
