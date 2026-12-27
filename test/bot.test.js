@@ -236,10 +236,10 @@ test("recipient can request refreshed pickup code privately, duplicate suppresse
  assert.equal(f.sends.length,marker);
  await Promise.all([f.click(recipient,"newcode:"+g.id),f.click(recipient,"newcode:"+g.id)]);
  const prompts=f.sends.slice(marker).filter(x=>x.text.includes("просит новый код"));
- assert.equal(prompts.length,1);assert.equal(prompts[0].chat_id,giver);assert.equal(prompts[0].reply_markup.inline_keyboard[0][0].callback_data,"code:"+g.id);
+ assert.equal(prompts.length,1);assert.equal(prompts[0].chat_id,giver);const refresh=prompts[0].reply_markup.inline_keyboard[0][0].callback_data;assert.equal(refresh,"code:"+g.id+":"+(await f.state()).codeRequests[recipient].at);
  assert.equal(f.sends.slice(marker).filter(x=>x.chat_id===f.group).length,0);
  await f.dm(recipient,"/newcode");assert.match(f.sends.at(-1).text,/недавно/);
- await f.click(giver,"code:"+g.id);await f.dm(giver,"654321");await f.click(giver,f.sends.at(-1).reply_markup.inline_keyboard[0][0].callback_data);
+ await f.click(giver,refresh);await f.dm(giver,"654321");await f.click(giver,f.sends.at(-1).reply_markup.inline_keyboard[0][0].callback_data);
  assert.equal(f.copies.length,2);assert.equal(f.copies.at(-1).chat_id,recipient);
  assert.equal((await f.state()).codeRequests[recipient].fulfilled,true);
  await f.click(recipient,"received:"+g.id);

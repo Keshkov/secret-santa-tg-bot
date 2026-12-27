@@ -1,6 +1,6 @@
 import {pickupGuide,addressRows,parsePickupAddress,pickupMarketplace,pickupAddressText} from "./pickupHelp.js";
 import {createVoting} from "./voting.js";
-import {createExperience,homeKey,ordered,progressText,canChangePickup,pendingPickup,ownGiver} from "./experience.js";
+import {createExperience,homeKey,ordered,progressText,canChangePickup,pendingPickup,ownGiver,codeSendMode,codeAction} from "./experience.js";
 import {MAX_MEMBERS,OWNER_ID,nameOf,pickupLink,marketplaceForLink,shuffledCycle,display,participant,freshGame} from "./game.js";
 const KEY="santa:game";
 const clone=x=>JSON.parse(JSON.stringify(x));
@@ -158,8 +158,9 @@ export function makeBot({api,kv,enqueue,random=Math.random,owner=OWNER_ID}) {
     if(!g||g.phase!=="drawn"||!g.members[uid])return say(uid,"Жеребьёвка ещё не завершена или ты не участвуешь.");
     const p=g.members[g.links[uid]];
     if(!p) return say(uid,"Получатель не найден. Обратись к организатору.");
-    let text=(g.groupTitle?"🎄 "+g.groupTitle+"\n\n":"")+"🎁 Твой получатель: "+display(p)+"\nПВЗ "+(pickupMarketplace(p)||marketplaceForLink(p.link)||"маркетплейса")+": "+(pickupAddressText(p)||p.link)+"\nБюджет: "+g.budget+" ₽.\n\nЗакажи и оплати подарок на этот ПВЗ. Когда заказ готов к выдаче, нажми кнопку и пришли только штрихкод/QR-код или код получения именно этого подарка. Не пересылай общий код, если он позволяет получить другие твои заказы.";
-    if(pickupAddressText(p))text+="\n\nПеред заказом найди и сверь публичный адрес ПВЗ в приложении выбранной площадки. Бот адрес не проверял.";if(p.wish)text+="\n\n💭 Пожелания: "+p.wish; const rows=[];if(!ordered(g,uid))rows.push([button("🛍 Подарок заказан","ordered:"+g.id)]);if(canChangePickup(g,uid)){const r=g.pvzChanges?.[uid];if(r?.status==="pending")text+="\n\nЗапрос другого ПВЗ отправлен. Дождись ответа перед заказом.";else rows.push([button("📍 Запросить другой ПВЗ","pvzreq:"+g.id+":"+(r?.seq||0))]);}rows.push([button("🎁 Отправить подарок","code:"+g.id)],[homeKey(g)]);await say(uid,text,keyboard(...rows));
+    let text=(g.groupTitle?"🎄 "+g.groupTitle+"\n\n":"")+"🎁 Твой получатель: "+display(p)+"\nПВЗ "+(pickupMarketplace(p)||marketplaceForLink(p.link)||"маркетплейса")+": "+(pickupAddressText(p)||p.link)+"\nБюджет: "+g.budget+" ₽.";
+    const mode=codeSendMode(g,uid);if(g.received?.[g.links[uid]])text+="\n\n✅ Подарок получен.";else if(g.sent?.[uid])text+="\n\n✅ Код получения уже передан."+(mode?" Получатель просит новый код. Проверь действующий код и отправь его через бота.":"");else{text+="\n\nЗакажи и оплати подарок на этот ПВЗ. Когда заказ готов к выдаче, нажми кнопку и пришли только штрихкод/QR-код или код получения именно этого подарка. Не пересылай общий код, если он позволяет получить другие твои заказы.";if(pickupAddressText(p))text+="\n\nПеред заказом найди и сверь публичный адрес ПВЗ в приложении выбранной площадки. Бот адрес не проверял.";}
+    if(p.wish)text+="\n\n💭 Пожелания: "+p.wish;const rows=[];if(!ordered(g,uid))rows.push([button("🛍 Подарок заказан","ordered:"+g.id)]);if(canChangePickup(g,uid)){const r=g.pvzChanges?.[uid];if(r?.status==="pending")text+="\n\nЗапрос другого ПВЗ отправлен. Дождись ответа перед заказом.";else rows.push([button("📍 Запросить другой ПВЗ","pvzreq:"+g.id+":"+(r?.seq||0))]);}const gift=codeAction(g,uid);if(gift)rows.push([gift]);rows.push([homeKey(g)]);await say(uid,text,keyboard(...rows));
     await mutate(x=>{if(x?.id!==g.id||x.phase!=="drawn")return null;x.notified[uid]=true;return x;});
   }
   async function roster(g) {
@@ -258,16 +259,17 @@ export function makeBot({api,kv,enqueue,random=Math.random,owner=OWNER_ID}) {
     const giver=Number(Object.keys(g.links).find(k=>String(g.links[k])===String(uid)));
     if(!giver||giver===uid||!g.members[giver]||!g.sent[giver])return "Код получения ещё не доставлен.";
     if(g.received[uid])return "Получение подарка уже подтверждено.";
+    if(!await isMember(g.group,uid)||!await isMember(g.group,giver))return "Нет доступа к игре.";
     const now=Date.now();
     const requested=await mutate(x=>{
-      if(x?.id!==g.id||x.phase!=="drawn"||x.links[giver]!==uid||!x.sent[giver]||x.received[uid])return null;
+      if(x?.id!==g.id||x.phase!=="drawn"||x.links[giver]!==uid||!x.sent[giver]||x.received[uid]||x.codeSending?.[giver])return null;
       const previous=x.codeRequests?.[uid];
-      if(previous&&now-previous.at<120000)return null;
+      if(previous&&(previous.fulfilled===false||now-previous.at<120000))return null;
       x.codeRequests=x.codeRequests||{};x.codeRequests[uid]={at:now,fulfilled:false};return x;
     });
     if(!requested)return "Запрос уже отправлен недавно или игра изменилась. Подожди немного.";
     try{
-      await say(giver,"🔄 Получатель твоего подарка просит новый код получения. Вероятно, предыдущий устарел. Открой заказ, проверь действующий код и отправь его через бота.",keyboard([button("📦 Отправить новый код","code:"+g.id)]));
+      await say(giver,"🔄 Получатель твоего подарка просит новый код получения. Вероятно, предыдущий устарел. Открой заказ, проверь действующий код и отправь его через бота.",keyboard([button("🔄 Отправить новый код","code:"+g.id+":"+requested.codeRequests[uid].at)]));
     }catch{
       return "Не удалось подтвердить отправку запроса. Попробуй через 2 минуты.";
     }
@@ -381,16 +383,17 @@ export function makeBot({api,kv,enqueue,random=Math.random,owner=OWNER_ID}) {
     if(q.message?.chat?.type!=="private"||q.message.chat.id!==u.id||g.phase!=="drawn"||!g.members[u.id]){await reply("Недоступно");return;}
     if(action==="newcode"){const result=await requestNewCode(g,u.id);await reply(result);return;}
     if(action==="code"){
+      const mode=codeSendMode(g,u.id);if(!mode||(mode==="first"?!!arg:arg!==mode)||!await isMember(g.group,u.id)||!await isMember(g.group,g.links[u.id])){await reply("Отправка недоступна. Открой актуальное меню.");return;}
       const pendingReplace=await kv.get(replaceKey(u.id),{consistent:true});if(pendingReplace?.game===g.id)await kv.compareAndSwap(replaceKey(u.id),pendingReplace,{game:g.id,seq:pendingReplace.seq,step:"done"},{ttl:1});
-      await kv.set("santa:code:"+u.id,{game:g.id},{ttl:1800});
+      await kv.set("santa:code:"+u.id,{game:g.id,mode,receiver:g.links[u.id]},{ttl:1800});
       await reply("Готово");
       return say(u.id,(g.groupTitle?"🎄 "+g.groupTitle+"\n":"")+"Получатель: "+display(g.members[g.links[u.id]])+"\n\nПришли фото штрихкода или QR-кода "+(pickupMarketplace(g.members[g.links[u.id]])||marketplaceForLink(g.members[g.links[u.id]]?.link)||"маркетплейса")+" либо цифровой код выдачи. Только код получения подарка, не общий код для других заказов, не пароль, не код входа и не данные карты. Код может обновляться — при необходимости пришли новый. Перед передачей потребуется подтверждение.");
     }
     if(action==="received"){
       const giver=Object.keys(g.links).find(k=>String(g.links[k])===String(u.id));
       if(!giver||!g.sent[giver]){await reply("Код получения ещё не доставлен");return;}
-      const updated=await mutate(x=>{if(x?.id!==g.id||x.phase!=="drawn"||x.received[u.id])return null;x.received[u.id]=true;return x;});
-      await reply(updated?"Получение отмечено":"Уже отмечено");
+      const updated=await mutate(x=>{if(x?.id!==g.id||x.phase!=="drawn"||x.received[u.id]||x.codeSending?.[giver])return null;x.received[u.id]=true;if(x.codeRequests?.[u.id])x.codeRequests[u.id].fulfilled=true;return x;});
+      await reply(updated?"Получение отмечено":(await get())?.codeSending?.[giver]?"Код обновляется, повтори после доставки":"Уже отмечено");
       if(updated){try{await say(g.group,"🎁 "+display(updated.members[u.id])+" получил(а) подарок!");}catch{} if(updated.panel)await syncPanel({game:g.id});}
       if(updated&&Object.keys(updated.received).length===Object.keys(updated.members).length){
         await mutate(x=>{if(x?.id!==g.id||Object.keys(x.received).length!==Object.keys(x.members).length)return null;x.phase="finished";x.thankTo=Object.fromEntries(Object.entries(x.links).map(([giver,recipient])=>[recipient,Number(giver)]));x.thankUntil=Date.now()+86400000;for(const p of Object.values(x.members)){delete p.link;delete p.delivery;delete p.wish;}x.links={};delete x.codeRequests;delete x.pvzChanges;delete x.reminders;return x;});
@@ -407,9 +410,9 @@ export function makeBot({api,kv,enqueue,random=Math.random,owner=OWNER_ID}) {
       if(!(await kv.compareAndSwap(k,draft,claimed,{ttl:600})).ok){await reply("Уже обрабатывается");return;}
       if(action==="cancel"){await reply("Отменено");return;}
       const receiver=g.links[u.id];
-      if(!receiver||receiver===u.id||!g.members[receiver]){await reply("Получатель отсутствует");return;}
+      if(!receiver||receiver===u.id||!g.members[receiver]||!await isMember(g.group,u.id)||!await isMember(g.group,receiver)){await reply("Получатель отсутствует");return;}
       const sending=await mutate(x=>{
-        if(x?.id!==g.id||x.phase!=="drawn"||x.codeSending?.[u.id])return null;
+        if(x?.id!==g.id||x.links?.[u.id]!==receiver||draft.receiver!==undefined&&draft.receiver!==receiver||codeSendMode(x,u.id)!==(draft.mode||"first"))return null;
         x.codeSending=x.codeSending||{};x.codeSending[u.id]=draft.message;return x;
       });
       if(!sending){await reply("Игра изменилась или предыдущая доставка ещё проверяется");return;}
@@ -417,7 +420,7 @@ export function makeBot({api,kv,enqueue,random=Math.random,owner=OWNER_ID}) {
       try{
         await api.copyMessage({chat_id:receiver,from_chat_id:u.id,message_id:draft.message,...(draft.photo?{caption:"🎁 Код получения подарка от "+"Тайного Санты"}:{})});
       }catch(e){if([400,403,429].includes(e?.code))await mutate(x=>{if(x?.id!==g.id||x.codeSending?.[u.id]!==draft.message)return null;delete x.codeSending[u.id];return x;});await reply("Доставка не подтверждена");return say(u.id,"Не удалось подтвердить доставку штрихкода. Проверь, что получатель запустил бота. Не отправляй код в группу. При необходимости нажми /mine и отправь новый код.");}
-      await mutate(x=>{if(x?.id!==g.id||x.phase!=="drawn")return null;x.sent[u.id]=true;x.ordered=x.ordered||{};x.ordered[u.id]=true;if(x.codeSending?.[u.id]===draft.message)delete x.codeSending[u.id];if(x.codeRequests?.[receiver])x.codeRequests[receiver].fulfilled=true;return x;});
+      await mutate(x=>{if(x?.id!==g.id||x.phase!=="drawn"||x.codeSending?.[u.id]!==draft.message)return null;x.sent[u.id]=true;x.ordered=x.ordered||{};x.ordered[u.id]=true;if(x.codeSending?.[u.id]===draft.message)delete x.codeSending[u.id];if(draft.mode!=="first"&&String(x.codeRequests?.[receiver]?.at)===draft.mode)x.codeRequests[receiver].fulfilled=true;return x;});
       await reply("Штрихкод отправлен"); if(g.panel)await syncPanel({game:g.id});
       try{await say(receiver,"🎁 Код получения подарка доставлен. Покажи действующий код на ПВЗ.\n⏳ Код может обновиться в течение суток. Если устарел, запроси новый у Тайного Санты.\nКогда заберёшь подарок, отметь получение.",keyboard([button("🔄 Запросить новый код","newcode:"+g.id)],[button("✅ Подарок получен","received:"+g.id)],[homeKey(g)]));}catch{}
       return say(u.id,"✅ Код передан твоему получателю. В группу он не публикуется.");
@@ -509,11 +512,12 @@ export function makeBot({api,kv,enqueue,random=Math.random,owner=OWNER_ID}) {
       if(await changePickupInput(g,u,m))return;
       const pending=await kv.get("santa:code:"+u.id,{consistent:true});
       if(pending?.game!==g.id)return mine(g,u.id);
+      const mode=codeSendMode(g,u.id);if(!mode||mode!==(pending.mode||"first")||pending.receiver!==undefined&&pending.receiver!==g.links[u.id]){await kv.compareAndSwap("santa:code:"+u.id,pending,{game:g.id,closed:true},{ttl:1});return say(u.id,"Отправка недоступна. Открой актуальное меню.");}
       const photo=Array.isArray(m.photo)&&m.photo.length>0;
       const code=typeof m.text==="string"&&/^[0-9][0-9 -]{2,38}[0-9]$/.test(m.text.trim());
       if(!photo&&!code)return say(u.id,"Нужно прислать фото штрихкода/QR-кода или цифровой код выдачи.");
       if(photo&&m.caption)return say(u.id,"Пришли фото без подписи, чтобы не раскрыть лишние данные.");
-      const draft={game:g.id,message:m.message_id,photo,status:"pending"};
+      const draft={game:g.id,message:m.message_id,photo,status:"pending",mode,receiver:g.links[u.id]};
       await kv.set("santa:draft:"+u.id,draft,{ttl:600});
       return say(u.id,(g.groupTitle?"🎄 "+g.groupTitle+"\n":"")+"Передать код получателю: "+display(g.members[g.links[u.id]])+"? Убедись, что он относится именно к этому подарку и не содержит лишних данных.",keyboard([button("✅ Передать","send:"+g.id+":"+m.message_id),button("Отмена","cancel:"+g.id+":"+m.message_id)]));
     }

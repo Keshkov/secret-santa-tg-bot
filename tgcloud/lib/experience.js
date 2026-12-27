@@ -6,6 +6,8 @@ export const NO_PARTICIPATION="Ты пока не участвуешь. Нажм
 export const homeKey=g=>button("🏠 Моё меню","menu:"+g.id); const gamesKey=()=>button("🎄 Другие игры","groups");
 export const ownGiver=(g,uid)=>Number(Object.keys(g?.links||{}).find(k=>String(g.links[k])===String(uid)))||null;
 export const ordered=(g,uid)=>!!(g.ordered?.[uid]||g.sent?.[uid]);
+export function codeSendMode(g,uid){const r=g?.links?.[uid];if(g?.phase!=="drawn"||!g.members?.[uid]||!r||r===uid||!g.members?.[r]||g.received?.[r]||g.codeSending?.[uid])return null;if(!g.sent?.[uid])return "first";const request=g.codeRequests?.[r];return request?.fulfilled===false&&Number.isSafeInteger(request.at)&&request.at>0?String(request.at):null;}
+export function codeAction(g,uid){const mode=codeSendMode(g,uid);return mode?button(mode==="first"?"🎁 Отправить подарок":"🔄 Отправить новый код","code:"+g.id+(mode==="first"?"":":"+mode)):null;}
 export const canChangePickup=(g,giver)=>g?.phase==="drawn"&&!!g.members[giver]&&!!g.members[g.links?.[giver]]&&g.links[giver]!==giver&&!ordered(g,giver)&&!g.codeSending?.[giver]&&!g.received?.[g.links[giver]];
 export const pendingPickup=(g,uid)=>{const giver=ownGiver(g,uid),r=g?.pvzChanges?.[giver];return giver&&canChangePickup(g,giver)&&r?.recipient===uid&&r.status==="pending"?r:null;};
 export function progressText(g){
@@ -37,8 +39,9 @@ export function createExperience({api,kv,enqueue,get,mutate,say,syncPanel,startJ
     const giver=ownGiver(g,uid);
     const rows=[[button("📍 Мой ПВЗ","pvz:"+g.id),button("✍️ Пожелания","wish:"+g.id)]];
     const request=pendingPickup(g,uid);if(request)rows.push([button("📍 Санта просит другой ПВЗ","pvzchange:"+g.id+":"+request.seq)]);
+    rows.push([button("👤 Кому дарю","assignment:"+g.id)]);
     if(!ordered(g,uid))rows.push([button("🛍 Подарок заказан","ordered:"+g.id)]);
-    rows.push([button("👤 Кому дарю","assignment:"+g.id)],[button("🎁 Отправить подарок","code:"+g.id)]);
+    const sendGift=codeAction(g,uid);if(sendGift)rows.push([sendGift]);
     if(giver&&g.sent[giver]&&!g.received[uid])rows.push([button("🔄 Запросить новый код","newcode:"+g.id),button("✅ Подарок получен","received:"+g.id)]);
     if(g.received[uid]&&!g.thanks?.[uid])rows.push([button("💌 Поблагодарить Санту","thanks:"+g.id)]);if(g.received[uid]&&!g.thanksGroup?.[uid])rows.push([button("💌 Спасибо в группу","thanksgroup:"+g.id)]);
     rows.push([button(g.reminderMuted?.[uid]?"🔔 Включить напоминания":"🔕 Выключить напоминания","reminders:"+g.id)],[gamesKey()]);
