@@ -176,7 +176,14 @@ export function makeRouter({api,kv,enqueue,random=Math.random}){
  }
  async function message(m){
   if(!m?.chat)return;
-  if(groupChat(m.chat)){ if(!m.pinned_message&&!Array.isArray(m.new_chat_members)&&!m.left_chat_member&&!["/santa","/start","/close","/status","/help","/del"].includes(command(m.text)))return;
+  if(groupChat(m.chat)){
+   if(m.chat.type==='supergroup'&&validGroup(m.migrate_from_chat_id)&&m.migrate_from_chat_id!==m.chat.id){
+    if(!validUser(m.from?.id)||m.from.is_bot)return;
+    const old=await groupState(m.migrate_from_chat_id);if(old.game&&old.game.phase!=='finished'){await kv.add('santa:migration-block:'+m.chat.id,{source:m.migrate_from_chat_id});return;}
+    const route=await forGroup(m.chat,m.from.id);if(route.game)return;
+    return make(route,m.from.id,m.chat.title).ensurePoll(m.chat.id,m.from);
+   }
+   if(!m.pinned_message&&!Array.isArray(m.new_chat_members)&&!m.left_chat_member&&!["/santa","/start","/close","/status","/help","/del"].includes(command(m.text)))return;
    const route=await forGroup(m.chat,m.from?.id);
    return make(route,m.from?.id,m.chat.title).message(m);
   }
@@ -233,6 +240,7 @@ export function makeRouter({api,kv,enqueue,random=Math.random}){
  async function chatMember(m){if(!groupChat(m?.chat))return;const route=await forGroup(m.chat,m.from?.id);if(!route.game)return;return make(route,route.game.owner,m.chat.title).chatMember(m);}
  async function membership(m){
   if(!groupChat(m?.chat)||!validUser(m.from?.id))return;
+  if(await get("santa:migration-block:"+m.chat.id))return;
   const route=await forGroup(m.chat,m.from.id);
   return make(route,m.from.id,m.chat.title).membership(m);
  }
