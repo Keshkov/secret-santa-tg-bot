@@ -116,7 +116,7 @@ test("preset voting buttons, quorum and pin transition, no open mode",async()=>{
  assert.match(f.edits.at(-1).text,/0\/4/);
  await f.join(1);await f.join(2);await f.join(3);
  assert.match(f.edits.at(-1).text,/3\/4/);
- await f.dm(3,"/cancel");assert.match(f.edits.at(-1).text,/2\/4/);
+ await f.dm(3,"/cancel");const cancel=f.sends.at(-1).reply_markup.inline_keyboard.flat().find(x=>x.callback_data?.startsWith("leaveconfirm:")).callback_data;await f.click(3,cancel);assert.match(f.edits.at(-1).text,/2\/4/);
  await f.join(3);assert.match(f.edits.at(-1).text,/3\/4/);
  const n=f.sends.length;await f.groupMsg("/participants");assert.equal(f.sends.length,n);
  await f.draw();g=await f.state();assert.equal(g.phase,"drawn");

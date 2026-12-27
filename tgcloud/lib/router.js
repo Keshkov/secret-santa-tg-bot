@@ -11,8 +11,9 @@ const groupChat=c=>c&&["group","supergroup"].includes(c.type)&&validGroup(c.id);
 const command=t=>(t||"").trim().split(/\s+/)[0].split("@")[0].toLowerCase();
 const titleOf=s=>String(s||"").replace(/[\r\n]/g," ").trim().slice(0,100);
 const keyboard=rows=>({inline_keyboard:rows});
-const helpKeyboard=()=>({keyboard:[[{text:"❔ Помощь"}]],resize_keyboard:true,is_persistent:true});
-const HELP="❔ Помощь Тайного Санты\n\nВ группе:\n/santa — начать голосование за бюджет (организатор; /santa 1500 добавляет вариант или обновляет текущую панель).\n/close — завершить набор и подтвердить жеребьёвку (организатор, минимум 3 участника).\n/status — ход игры.\n/del — сброс игры, только организатор и с подтверждением.\n/help — помощь. Сообщения с командами в группе автоматически удаляются, если у бота есть права.\n\nВ личном чате бота:\n/start — открыть бота или войти по ссылке из группы.\n/groups — выбрать игру, если их несколько.\n/menu — личное меню текущей игры.\n/mine — узнать своего получателя после жеребьёвки.\n/cancel — отменить участие до жеребьёвки.\n/newcode — запросить новый код получения, если подарок уже отправлен.\n/help — эта справка.\n\nКак играть:\n1. В группе нажмите «Стать Тайным Сантой», пришлите ссылку или публичный адрес ПВЗ Ozon или Wildberries.\n2. После жеребьёвки откройте «Кого дарю», закажите подарок и передайте код через бота.\n3. Получив подарок, отметьте получение. Кто ваш Санта — остаётся тайной.";
+const commands=new Map([["🏠 Моё меню","/menu"],["🎄 Мои игры","/groups"],["🎁 Кому дарю","/mine"],["🔄 Новый код","/newcode"],["❌ Отменить участие","/cancel"],["❔ Помощь","/help"]]);
+const helpKeyboard=()=>({keyboard:[[...Array.from(commands.keys()).slice(0,2).map(text=>({text}))],[...Array.from(commands.keys()).slice(2,4).map(text=>({text}))],[...Array.from(commands.keys()).slice(4,6).map(text=>({text}))]],resize_keyboard:true,is_persistent:true,one_time_keyboard:false});
+const HELP="❔ Помощь Тайного Санты\n\nВ группе:\n/santa — начать голосование за бюджет (организатор; /santa 1500 добавляет вариант или обновляет текущую панель).\n/close — завершить набор и подтвердить жеребьёвку (организатор, минимум 3 участника).\n/status — ход игры.\n/del — сброс игры, только организатор и с подтверждением.\n/help — помощь. Сообщения с командами в группе автоматически удаляются, если у бота есть права.\n\nВ личном чате бота:\n/start — открыть бота или войти по ссылке из группы.\n/groups — выбрать игру, если их несколько.\n/menu — личное меню текущей игры.\n/mine — узнать своего получателя после жеребьёвки.\n/cancel — отменить участие до жеребьёвки с подтверждением.\n/newcode — запросить новый код получения, если подарок уже отправлен.\n/help — эта справка.\n\nКак играть:\n1. В группе нажмите «Стать Тайным Сантой», пришлите ссылку или публичный адрес ПВЗ Ozon или Wildberries.\n2. После жеребьёвки откройте «Кого дарю», закажите подарок и передайте код через бота.\n3. Получив подарок, отметьте получение. Кто ваш Санта — остаётся тайной.";
 export function makeRouter({api,kv,enqueue,random=Math.random}){
  const get=k=>kv.get(k,{consistent:true});
  const legacy=()=>get(LEGACY);
@@ -101,7 +102,7 @@ export function makeRouter({api,kv,enqueue,random=Math.random}){
   return {...params,text,parse_mode:'HTML',link_preview_options:{is_disabled:true}};
  }
  // Only an authenticated callback from our own private inline menu can be edited.
- const NAV=new Set(["menu","wish","editwish","skipwish","pvz","editpvz","addr","addrcancel","addrconfirm","pvzreq","pvzchange","repaddr","repconfirm","repcancel","select","groups","groupsmore","assignment","ordered","reminders","leave","thanks","thanksgroup"]);
+ const NAV=new Set(["menu","wish","editwish","skipwish","pvz","editpvz","addr","addrcancel","addrconfirm","pvzreq","pvzchange","repaddr","repconfirm","repcancel","select","groups","groupsmore","assignment","ordered","reminders","leave","leaveconfirm","leaveback","thanks","thanksgroup"]);
  async function navigationEdit(q,params,route=null){
   const m=q?.message,uid=q?.from?.id,action=String(q?.data||"").split(":")[0];
   if(!NAV.has(action)||!validUser(uid)||q.from.is_bot||params?.chat_id!==uid||m?.chat?.type!=="private"||m.chat.id!==uid||!Number.isSafeInteger(m.message_id)||m.message_id<=0||!m.from?.is_bot||!Number.isSafeInteger(m.from.id)||!Array.isArray(m.reply_markup?.inline_keyboard)||!m.reply_markup.inline_keyboard.some(row=>Array.isArray(row)&&row.some(b=>b.callback_data===q.data))||typeof params.text!=="string"||params.reply_markup&&!Array.isArray(params.reply_markup.inline_keyboard))return null;
@@ -145,17 +146,17 @@ export function makeRouter({api,kv,enqueue,random=Math.random}){
   const found=[];const seen=new Set();
   for(const key of page.keys||[]){
    const id=await get(key);const r=await byGame(id);
-   if(r?.game?.members?.[uid]&&!r.game.cancelled&&!seen.has(id)){seen.add(id);found.push(r);}
+   if(r?.game?.members?.[uid]&&!r.game.cancelled&&!seen.has(id)&&await isMember(r.group,uid)){seen.add(id);found.push(r);}
   }
   // Existing rev11 game has no per-user index yet. Read and expose only own membership.
-  if(!cursor){const old=await legacy();if(old?.members?.[uid]&&!old.cancelled&&!seen.has(old.id)){found.push({key:LEGACY,game:old,group:old.group});}}
+  if(!cursor){const old=await legacy();if(old?.members?.[uid]&&!old.cancelled&&!seen.has(old.id)&&await isMember(old.group,uid)){found.push({key:LEGACY,game:old,group:old.group});}}
   return {found,cursor:page.cursor||null};
  }
- async function installHelpKeyboard(uid){
+ async function installHelpKeyboard(uid,announce=true){
   const k="santa:helpKeyboard:"+uid;
-  try{if(!await kv.add(k,{installed:true}))return;await api.sendMessage({chat_id:uid,text:"Кнопка «Помощь» доступна в нижнем меню.",reply_markup:helpKeyboard()});}catch{/* /help always reoffers the keyboard; no automatic retry */}
+  try{const old=await get(k);if(old?.version===2)return;if(!(await kv.compareAndSwap(k,old,{installed:true,version:2})).ok)return;if(announce)await api.sendMessage({chat_id:uid,text:"Команды доступны в нижнем меню.",reply_markup:helpKeyboard()});}catch{/* /help always reoffers the keyboard; no automatic retry */}
  }
- async function help(uid){return api.sendMessage({chat_id:uid,text:HELP+"\n\n"+pickupGuide+"\n\nКарта Ozon: https://www.ozon.ru/geo/\nСправка WB: https://www.wildberries.ru/services/voprosy-i-otvety\n\nВернуться в личное меню: /menu.",link_preview_options:{is_disabled:true},reply_markup:helpKeyboard()});}
+ async function help(uid){await installHelpKeyboard(uid,false);return api.sendMessage({chat_id:uid,text:HELP+"\n\n"+pickupGuide+"\n\nКарта Ozon: https://www.ozon.ru/geo/\nСправка WB: https://www.wildberries.ru/services/voprosy-i-otvety\n\nВернуться в личное меню: /menu.",link_preview_options:{is_disabled:true},reply_markup:helpKeyboard()});}
  async function listGames(uid,more=false,q=null){
   let cursor=null;
   if(more)cursor=await get("santa:groupsCursor:"+uid);
@@ -173,7 +174,7 @@ export function makeRouter({api,kv,enqueue,random=Math.random}){
  }
  async function registeredMenu(uid,m,q=null){
   const context=await get("santa:context:"+uid),current=await byGame(context?.game);
-  if(current?.game?.members?.[uid]&&!current.game.cancelled){await remember(uid,current);return make(current,uid,await label(current),q).message(m);}
+  if(current?.game?.members?.[uid]&&!current.game.cancelled&&await isMember(current.group,uid)){await remember(uid,current);return make(current,uid,await label(current),q).message(m);}
   const page=await userRoutes(uid,20);
   if(page.found.length===1&&!page.cursor){const r=page.found[0];await remember(uid,r);return make(r,uid,await label(r),q).message(m);}
   return listGames(uid,false,q);
@@ -211,11 +212,11 @@ export function makeRouter({api,kv,enqueue,random=Math.random}){
    return make(route,m.from?.id,m.chat.title).message(m);
   }
   const u=m.from;if(m.chat.type!=="private"||!validUser(u?.id)||u.is_bot||m.chat.id!==u.id)return;
-  const uid=u.id,c=command(m.text);
-  if(c==="/help"||String(m.text||"").trim()==="❔ Помощь")return help(uid);
+  const uid=u.id,shortcut=commands.get(String(m.text||"").trim());if(shortcut)m={...m,text:shortcut};const c=command(m.text);
+  if(c==="/help")return help(uid);
   if(["/start","/menu","/groups"].includes(c))await installHelpKeyboard(uid);
   if(c==="/groups")return listGames(uid);
-  if(c==="/menu")return registeredMenu(uid,m);
+  if(["/menu","/mine","/newcode","/cancel"].includes(c))return registeredMenu(uid,m);
   const arg=c==="/start"?(m.text||"").trim().split(/\s+/)[1]:null;
   if(arg?.startsWith("santa_")){
    const route=await byGame(arg.slice(6));
@@ -249,7 +250,7 @@ export function makeRouter({api,kv,enqueue,random=Math.random}){
   if(chat.type!=="private"||chat.id!==u.id)return;
   if(action==="groups"||action==="groupsmore"){try{await api.answerCallbackQuery({callback_query_id:q.id,text:"Твои игры"});}catch{}return listGames(u.id,action==="groupsmore",q);}
   const route=await byGame(id);
-  if(action==="menu"&&(!route?.game?.members?.[u.id]||route.game.cancelled)){try{await api.answerCallbackQuery({callback_query_id:q.id,text:"Меню"});}catch{}return registeredMenu(u.id,{chat,from:u,text:"/menu"},q);}
+  if(action==="menu"&&(!route?.game?.members?.[u.id]||route.game.cancelled||!await isMember(route.group,u.id))){try{await api.answerCallbackQuery({callback_query_id:q.id,text:"Меню"});}catch{}return registeredMenu(u.id,{chat,from:u,text:"/menu"},q);}
   if(!route||(!route.game.members[u.id]&&!await isMember(route.group,u.id))){
    try{await api.answerCallbackQuery({callback_query_id:q.id,text:"Игра недоступна"});}catch{}return;
   }

@@ -44,18 +44,27 @@ export function createExperience({api,kv,enqueue,get,mutate,say,syncPanel,startJ
     rows.push([button(g.reminderMuted?.[uid]?"🔔 Включить напоминания":"🔕 Выключить напоминания","reminders:"+g.id)],[gamesKey()]);
     return say(uid,(g.groupTitle?"🎄 "+g.groupTitle+"\n\n":"🎄 Твой Тайный Санта\n\n")+"Бюджет: "+g.budget+" ₽.\nТвой подарок: "+(g.sent[uid]?"код передан":ordered(g,uid)?"заказан":"ещё не заказан")+"\nТвой входящий подарок: "+(g.received[uid]?"получен":giver&&g.sent[giver]?"код получения доставлен":"ждём Санту"),keyboard(...rows));
   }
-  async function cancelMember(g,uid) {
-    const cancelled=await mutate(x=>{if(x?.id!==g.id||x.phase!=="open"||!x.members[uid])return null;delete x.members[uid];return x;});
+  async function cancelMember(g,uid,expected=null) {
+    const cancelled=await mutate(x=>{if(x?.id!==g.id||x.phase!=="open"||!x.members[uid]||(expected!==null&&String(x.revision)!==expected))return null;delete x.members[uid];return x;});
     if(!cancelled)return say(uid,"Набор уже завершён или ты не участвовал.");
     await clearJoinDraft(cancelled,uid);await syncPanel({game:g.id});
     return say(uid,"Участие отменено. До жеребьёвки можно записаться заново.");
+  }
+  async function confirmCancel(g,uid,mid){
+    if(!g||!g.members[uid])return say(uid,NO_PARTICIPATION);
+    if(g.phase!=="open")return say(uid,"Отменить участие после жеребьёвки нельзя.",keyboard([homeKey(g)]));
+    if(!await isMember(g.group,uid))return say(uid,"Нет доступа к группе.");
+    if(!Number.isSafeInteger(mid)||mid<=0)return say(uid,"Повтори /cancel.");
+    const token=g.revision+"-"+mid,key="santa:leave:"+uid,old=await kv.get(key,{consistent:true});
+    if(!(await kv.compareAndSwap(key,old,{game:g.id,rev:g.revision,token},{ttl:300})).ok)return say(uid,"Шаг изменился. Повтори /cancel.");
+    return say(uid,"Отменить участие в этой игре? До жеребьёвки можно записаться заново.",keyboard([button("✅ Подтвердить отмену","leaveconfirm:"+g.id+":"+token)],[button("Остаться в игре","leaveback:"+g.id+":"+token)]));
   }
   async function markOrdered(g,uid) {
     const saved=await mutate(x=>{if(x?.id!==g.id||x.phase!=="drawn"||!x.members[uid]||ordered(x,uid))return null;x.ordered=x.ordered||{};x.ordered[uid]=true;return x;});
     if(saved)await syncPanel({game:g.id});
     return saved?"Подарок отмечен как заказанный.":"Подарок уже отмечен или игра завершена.";
   }
-  async function privateAction(g,u,action,reply) {
+  async function privateAction(g,u,action,reply,arg) {
     const uid=u.id;
     if(action==="menu"){
       await reply("Меню");await clearJoinDraft(g,uid);await kv.delete("santa:thanks:"+uid);
@@ -96,6 +105,14 @@ export function createExperience({api,kv,enqueue,get,mutate,say,syncPanel,startJ
     if(action==="pvz"&&g.members[uid]&&g.phase!=="finished"){await reply("Твой ПВЗ");const rows=[];if(g.phase==="open")rows.push([button("Изменить ПВЗ","editpvz:"+g.id)]);const r=pendingPickup(g,uid);if(r)rows.push([button("📍 Указать другой ПВЗ","pvzchange:"+g.id+":"+r.seq)]);rows.push([homeKey(g)]);await say(uid,"📍 "+(pickupMarketplace(g.members[uid])||marketplaceForLink(g.members[uid].link)||"ПВЗ")+": "+(pickupAddressText(g.members[uid])||g.members[uid].link),keyboard(...rows));return true;}
     if(action==="editpvz"&&g.phase==="open"&&g.members[uid]){await reply("Укажи новый ПВЗ");await startJoin(g,u);return true;}
     if(action==="leave"&&g.phase==="open"&&g.members[uid]){await reply("Отмена участия");await cancelMember(g,uid);return true;}
+    if(action==="leaveback"||action==="leaveconfirm"){
+      const key="santa:leave:"+uid,p=await kv.get(key,{consistent:true});
+      if(p?.game!==g.id||p.token!==arg||g.phase!=="open"||!g.members[uid]||!await isMember(g.group,uid)){await reply("Подтверждение устарело");return true;}
+      if(!(await kv.compareAndSwap(key,p,{game:g.id,closed:true},{ttl:1})).ok){await reply("Подтверждение устарело");return true;}
+      if(action==="leaveback"){await reply("Остаёшься в игре");await personalMenu(g,uid);return true;}
+      if(p.rev!==g.revision){await reply("Подтверждение устарело");return true;}
+      await reply("Подтверждено");await cancelMember(g,uid,String(p.rev));return true;
+    }
     if((action==="thanks"||action==="thanksgroup")&&g.members[uid]){
       const group=action==="thanksgroup";
       await reply("Спасибо");
@@ -168,5 +185,5 @@ export function createExperience({api,kv,enqueue,get,mutate,say,syncPanel,startJ
     if(claimed)try{await say(uid,"🔔 Тайный Санта"+(g.groupTitle?" · "+g.groupTitle:"")+"\n\n"+reminders.join("\n\n"),keyboard([homeKey(g)]));}catch{}
     if(cursor+1<ids.length)await enqueue("reminderTick",{game:g.id,cursor:cursor+1,day:today},{delay:1});
   }
-  return {clearJoinDraft,personalMenu,cancelMember,privateAction,privateInput,reminderTick};
+  return {clearJoinDraft,personalMenu,cancelMember,confirmCancel,privateAction,privateInput,reminderTick};
 }

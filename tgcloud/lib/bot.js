@@ -340,7 +340,7 @@ export function makeBot({api,kv,enqueue,random=Math.random,owner=OWNER_ID}) {
       await reply("Готово!");try{await api.deleteMessage({chat_id:g.group,message_id:q.message.message_id});}catch{}
       return afterDraw(actual);
     }
-    if(q.message?.chat?.type==="private"&&q.message.chat.id===u.id&&await experience.privateAction(g,u,action,reply))return;
+    if(q.message?.chat?.type==="private"&&q.message.chat.id===u.id&&await experience.privateAction(g,u,action,reply,arg))return;
     if(q.message?.chat?.type!=="private"||q.message.chat.id!==u.id||g.phase!=="drawn"||!g.members[u.id]){await reply("Недоступно");return;}
     if(action==="newcode"){const result=await requestNewCode(g,u.id);await reply(result);return;}
     if(action==="code"){
@@ -446,8 +446,9 @@ export function makeBot({api,kv,enqueue,random=Math.random,owner=OWNER_ID}) {
     }
     if(c==="/menu"){await experience.clearJoinDraft(g,u.id);return experience.personalMenu(g,u.id);}
     if(c==="/mine")return mine(g,u.id);
-    if(c==="/newcode")return say(u.id,await requestNewCode(g,u.id)); if(await experience.privateInput(g,u,m))return;
-    if(c==="/cancel"&&g?.phase==="open"&&g.members[u.id])return experience.cancelMember(g,u.id);
+    if(c==="/newcode")return say(u.id,await requestNewCode(g,u.id));
+    if(c==="/cancel")return experience.confirmCancel(g,u.id,m.message_id);
+    if(await experience.privateInput(g,u,m))return;
     if(g?.phase==="open"){
       const pending=await kv.get("santa:join:"+u.id,{consistent:true});
       if(pending?.game!==g.id)return g.members[u.id]?experience.personalMenu(g,u.id):say(u.id,"Нажми кнопку регистрации в группе.");
