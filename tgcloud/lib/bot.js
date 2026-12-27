@@ -399,6 +399,7 @@ export function makeBot({api,kv,enqueue,random=Math.random,owner=OWNER_ID}) {
        if(!(await kv.compareAndSwap("santa:join:"+u.id,pending,next,{ttl:1800})).ok)return;
        return say(u.id,"Проверь: "+next.marketplace+"\nПубличный адрес ПВЗ: "+address+"\nПодтверди, что это пункт выдачи, а не домашний адрес. Бот адрес не проверял.",keyboard([button("✅ Подтвердить ПВЗ","addrconfirm:"+g.id+":"+next.mid)],[button("Отмена","addrcancel:"+g.id+":"+next.mid)]));
       }
+      if(pending.step==="wishDone"&&g.members[u.id])return experience.personalMenu(g,u.id);
       if(pending.step==="addressConfirm"||pending.step==="claimed")return say(u.id,"Подтверди или отмени адрес в сообщении выше.");
       const link=pickupLink(m.text);
       if(!link)return say(u.id,"Пришли HTTPS-ссылку на ПВЗ Ozon или Wildberries, либо выбери площадку ниже и отправь адрес обычным текстом.\n\n"+pickupGuide,keyboard(...addressRows(g)));

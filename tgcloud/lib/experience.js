@@ -62,9 +62,20 @@ export function createExperience({api,kv,enqueue,get,mutate,say,syncPanel,startJ
     }
     if(action==="skipwish"&&g.phase==="open"){
       const pending=await kv.get("santa:join:"+uid,{consistent:true});
-      if(pending?.game!==g.id||pending.step!=="wish"){await reply("Неактуально");return true;}
-      if(pending.editing){await mutate(x=>{if(x?.id!==g.id||x.phase!=="open"||!x.members[uid])return null;delete x.members[uid].wish;return x;});await kv.delete("santa:join:"+uid);await reply("Готово");await personalMenu(await get(),uid);return true;}
-      await kv.set("santa:join:"+uid,{game:g.id,step:"link",wish:""},{ttl:1800});
+      if(!await isMember(g.group,uid)){await reply("Нет доступа");return true;}
+      const registered=!!g.members[uid];
+      if(pending?.game!==g.id||pending.step!=="wish"){
+        // A registered participant may safely return from an already closed/expired wish prompt.
+        // Never clear a different current pending operation or the stored wish.
+        if(registered){await reply("В меню");await personalMenu(g,uid);return true;}
+        await reply("Неактуально");return true;
+      }
+      if(registered){
+        if(!(await kv.compareAndSwap("santa:join:"+uid,pending,{game:g.id,step:"wishDone"},{ttl:1})).ok){await reply("В меню");await personalMenu(await get(),uid);return true;}
+        await reply("Пожелание без изменений");await personalMenu(await get(),uid);return true;
+      }
+      if(pending.editing){await reply("Набор изменился");return true;}
+      if(!(await kv.compareAndSwap("santa:join:"+uid,pending,{game:g.id,step:"link",wish:""},{ttl:1800})).ok){await reply("Шаг изменился");return true;}
       await reply("Готово");await say(uid,pickupGuide,keyboard(...addressRows(g)));return true;
     }
     if(action==="pvz"&&g.members[uid]&&g.phase!=="finished"){await reply("Твой ПВЗ");await say(uid,"📍 "+(pickupMarketplace(g.members[uid])||marketplaceForLink(g.members[uid].link)||"ПВЗ")+": "+(pickupAddressText(g.members[uid])||g.members[uid].link),keyboard([homeKey(g)]));return true;}
@@ -111,13 +122,14 @@ export function createExperience({api,kv,enqueue,get,mutate,say,syncPanel,startJ
     if(join?.game!==g.id||join.step!=="wish")return false;
     const wish=String(m.text||"").trim();
     if(!wish||wish.length>300||wish.startsWith("/")){await say(uid,"Напиши пожелание до 300 символов или нажми «Пропустить».");return true;}
+    if(!await isMember(g.group,uid)){await say(uid,"Нет доступа к группе.");return true;}
     if(join.editing){
+      if(!(await kv.compareAndSwap("santa:join:"+uid,join,{game:g.id,step:"wishDone"},{ttl:1})).ok){await say(uid,"Шаг изменился. Открой пожелания снова.");return true;}
       const saved=await mutate(x=>{if(x?.id!==g.id||x.phase!=="open"||!x.members[uid])return null;x.members[uid].wish=wish;return x;});
-      await kv.delete("santa:join:"+uid);
       if(saved)await personalMenu(saved,uid);else await say(uid,"Набор уже завершён.");
       return true;
     }
-    await kv.set("santa:join:"+uid,{game:g.id,step:"link",wish},{ttl:1800});
+    if(!(await kv.compareAndSwap("santa:join:"+uid,join,{game:g.id,step:"link",wish},{ttl:1800})).ok){await say(uid,"Шаг изменился. Открой регистрацию снова.");return true;}
     await say(uid,"Пожелание сохранено. Теперь пришли ссылку на ПВЗ.\n\n"+pickupGuide,keyboard(...addressRows(g)));return true;
   }
   async function reminderTick({game=null,cursor=0,day=null}={}) {
