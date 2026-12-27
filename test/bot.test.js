@@ -122,7 +122,7 @@ test("preset voting buttons, quorum and pin transition, no open mode",async()=>{
  await f.draw();g=await f.state();assert.equal(g.phase,"drawn");
  assert.match(f.edits.at(-1).text,/Жеребьёвка завершена/);assert.equal(f.edits.at(-1).reply_markup.inline_keyboard.length,0);
  const privatePanel=f.sends.find(x=>x.chat_id===1&&x.text.includes("Твой получатель:"));
- assert.equal(privatePanel.reply_markup.inline_keyboard.length,3);
+ assert.equal(privatePanel.reply_markup.inline_keyboard.length,4);assert.ok(privatePanel.reply_markup.inline_keyboard.flat().some(b=>b.callback_data.startsWith("pvzreq:")));
  assert.ok(privatePanel.reply_markup.inline_keyboard.flat().some(b=>b.callback_data.startsWith("code:"))); assert.ok(!privatePanel.reply_markup.inline_keyboard.flat().some(b=>b.callback_data.startsWith("received:")));
  await f.groupMsg("/santa 1000");assert.equal((await f.state()).id,g.id);
 });

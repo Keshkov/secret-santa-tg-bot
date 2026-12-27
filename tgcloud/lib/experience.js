@@ -5,6 +5,8 @@ const keyboard=(...rows)=>({inline_keyboard:rows});
 export const homeKey=g=>button("🏠 Моё меню","menu:"+g.id); const gamesKey=()=>button("🎄 Другие игры","groups");
 export const ownGiver=(g,uid)=>Number(Object.keys(g?.links||{}).find(k=>String(g.links[k])===String(uid)))||null;
 export const ordered=(g,uid)=>!!(g.ordered?.[uid]||g.sent?.[uid]);
+export const canChangePickup=(g,giver)=>g?.phase==="drawn"&&!!g.members[giver]&&!!g.members[g.links?.[giver]]&&g.links[giver]!==giver&&!ordered(g,giver)&&!g.codeSending?.[giver]&&!g.received?.[g.links[giver]];
+export const pendingPickup=(g,uid)=>{const giver=ownGiver(g,uid),r=g?.pvzChanges?.[giver];return giver&&canChangePickup(g,giver)&&r?.recipient===uid&&r.status==="pending"?r:null;};
 export function progressText(g){
   const ids=Object.keys(g.members);
   return "👥 Участники: "+ids.length+"\n🛍 Заказали: "+ids.filter(id=>ordered(g,id)).length+"/"+ids.length+"\n📦 Коды доставлены: "+Object.keys(g.sent).length+"/"+ids.length+"\n🎁 Подарки получены: "+Object.keys(g.received).length+"/"+ids.length;
@@ -20,14 +22,15 @@ export function createExperience({api,kv,enqueue,get,mutate,say,syncPanel,startJ
     if(!g||!g.members[uid])return say(uid,"Ты пока не участвуешь. Нажми кнопку в группе.");
     if(g.phase==="open")return say(uid,(g.groupTitle?"🎄 "+g.groupTitle+"\n\n":"")+"🎄 Ты в игре! Бюджет: "+g.budget+" ₽.\nНабор продолжается.",keyboard(
       [button("📍 Мой ПВЗ","pvz:"+g.id),button("✍️ Пожелания","wish:"+g.id)],
-      [button("Изменить ПВЗ","editpvz:"+g.id),button("Отменить участие","leave:"+g.id)],[gamesKey()]));
+      [button("Изменить ПВЗ","editpvz:"+g.id),button("Изменить пожелание","editwish:"+g.id)],[button("Отменить участие","leave:"+g.id)],[gamesKey()]));
     if(g.phase==="finished"){
       if(g.cancelled)return say(uid,"Игра сброшена. Нажми кнопку нового набора в группе.");
       const rows=[];if(thanksGiver(g,uid)&&!g.thanks?.[uid])rows.push([button("💌 Поблагодарить Санту","thanks:"+g.id)]);if(g.received[uid]&&!g.thanksGroup?.[uid])rows.push([button("💌 Спасибо в группу","thanksgroup:"+g.id)]);
       return say(uid,"🎉 Игра завершена! Спасибо за участие.",keyboard(...rows,[gamesKey()]));
     }
     const giver=ownGiver(g,uid);
-    const rows=[[button("🎁 Кому дарю","assignment:"+g.id),button("📍 Мой ПВЗ","pvz:"+g.id)]];
+    const rows=[[button("🎁 Кому дарю","assignment:"+g.id),button("📍 Мой ПВЗ","pvz:"+g.id)],[button("✍️ Пожелания","wish:"+g.id)]];
+    const request=pendingPickup(g,uid);if(request)rows.push([button("📍 Санта просит другой ПВЗ","pvzchange:"+g.id+":"+request.seq)]);
     if(!ordered(g,uid))rows.push([button("🛍 Подарок заказан","ordered:"+g.id)]);
     rows.push([button("📦 Отправить код","code:"+g.id)]);
     if(giver&&g.sent[giver]&&!g.received[uid])rows.push([button("🔄 Запросить новый код","newcode:"+g.id),button("✅ Подарок получен","received:"+g.id)]);
@@ -52,7 +55,13 @@ export function createExperience({api,kv,enqueue,get,mutate,say,syncPanel,startJ
       await reply("Меню");await kv.delete("santa:thanks:"+uid);
       await personalMenu(g,uid);return true;
     }
-    if(action==="wish"&&g.phase==="open"){
+    if(action==="wish"&&g.members[uid]&&["open","drawn"].includes(g.phase)){
+      if(!await isMember(g.group,uid)){await reply("Нет доступа");return true;}
+      await reply("Пожелания");const rows=[];if(g.phase==="open")rows.push([button("Изменить пожелание","editwish:"+g.id)]);rows.push([homeKey(g)]);
+      await say(uid,"💭 Твоё пожелание: "+(g.members[uid].wish||"не указано"),keyboard(...rows));return true;
+    }
+    if((action==="editwish"&&g.members[uid]||action==="wish"&&!g.members[uid])&&g.phase==="open"){
+
       const pending=await kv.get("santa:join:"+uid,{consistent:true});
       if(!g.members[uid]&&pending?.game!==g.id){await reply("Начни регистрацию в группе");return true;}
       if(!await isMember(g.group,uid)){await reply("Нет доступа");return true;}
@@ -78,7 +87,7 @@ export function createExperience({api,kv,enqueue,get,mutate,say,syncPanel,startJ
       if(!(await kv.compareAndSwap("santa:join:"+uid,pending,{game:g.id,step:"link",wish:""},{ttl:1800})).ok){await reply("Шаг изменился");return true;}
       await reply("Готово");await say(uid,pickupGuide,keyboard(...addressRows(g)));return true;
     }
-    if(action==="pvz"&&g.members[uid]&&g.phase!=="finished"){await reply("Твой ПВЗ");await say(uid,"📍 "+(pickupMarketplace(g.members[uid])||marketplaceForLink(g.members[uid].link)||"ПВЗ")+": "+(pickupAddressText(g.members[uid])||g.members[uid].link),keyboard([homeKey(g)]));return true;}
+    if(action==="pvz"&&g.members[uid]&&g.phase!=="finished"){await reply("Твой ПВЗ");const rows=[];if(g.phase==="open")rows.push([button("Изменить ПВЗ","editpvz:"+g.id)]);const r=pendingPickup(g,uid);if(r)rows.push([button("📍 Указать другой ПВЗ","pvzchange:"+g.id+":"+r.seq)]);rows.push([homeKey(g)]);await say(uid,"📍 "+(pickupMarketplace(g.members[uid])||marketplaceForLink(g.members[uid].link)||"ПВЗ")+": "+(pickupAddressText(g.members[uid])||g.members[uid].link),keyboard(...rows));return true;}
     if(action==="editpvz"&&g.phase==="open"&&g.members[uid]){await reply("Укажи новый ПВЗ");await startJoin(g,u);return true;}
     if(action==="leave"&&g.phase==="open"&&g.members[uid]){await reply("Отмена участия");await cancelMember(g,uid);return true;}
     if((action==="thanks"||action==="thanksgroup")&&g.members[uid]){

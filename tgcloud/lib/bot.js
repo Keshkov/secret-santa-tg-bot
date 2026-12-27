@@ -1,6 +1,6 @@
 import {pickupGuide,addressRows,parsePickupAddress,pickupMarketplace,pickupAddressText} from "./pickupHelp.js";
 import {createVoting} from "./voting.js";
-import {createExperience,homeKey,ordered,progressText} from "./experience.js";
+import {createExperience,homeKey,ordered,progressText,canChangePickup,pendingPickup,ownGiver} from "./experience.js";
 import {MAX_MEMBERS,OWNER_ID,nameOf,pickupLink,marketplaceForLink,shuffledCycle,display,participant,freshGame} from "./game.js";
 const KEY="santa:game";
 const clone=x=>JSON.parse(JSON.stringify(x));
@@ -121,7 +121,7 @@ export function makeBot({api,kv,enqueue,random=Math.random,owner=OWNER_ID}) {
     const p=g.members[g.links[uid]];
     if(!p) return say(uid,"Получатель не найден. Обратись к организатору.");
     let text=(g.groupTitle?"🎄 "+g.groupTitle+"\n\n":"")+"🎁 Твой получатель: "+display(p)+"\nПВЗ "+(pickupMarketplace(p)||marketplaceForLink(p.link)||"маркетплейса")+": "+(pickupAddressText(p)||p.link)+"\nБюджет: "+g.budget+" ₽.\n\nЗакажи и оплати подарок на этот ПВЗ. Когда заказ готов к выдаче, нажми кнопку и пришли только штрихкод/QR-код или код получения именно этого подарка. Не пересылай общий код, если он позволяет получить другие твои заказы.";
-    if(pickupAddressText(p))text+="\n\nПеред заказом найди и сверь публичный адрес ПВЗ в приложении выбранной площадки. Бот адрес не проверял.";if(p.wish)text+="\n\n💭 Пожелания: "+p.wish; const rows=[];if(!ordered(g,uid))rows.push([button("🛍 Подарок заказан","ordered:"+g.id)]);rows.push([button("📦 Отправить штрихкод","code:"+g.id)],[homeKey(g)]);await say(uid,text,keyboard(...rows));
+    if(pickupAddressText(p))text+="\n\nПеред заказом найди и сверь публичный адрес ПВЗ в приложении выбранной площадки. Бот адрес не проверял.";if(p.wish)text+="\n\n💭 Пожелания: "+p.wish; const rows=[];if(!ordered(g,uid))rows.push([button("🛍 Подарок заказан","ordered:"+g.id)]);if(canChangePickup(g,uid)){const r=g.pvzChanges?.[uid];if(r?.status==="pending")text+="\n\nЗапрос другого ПВЗ отправлен. Дождись ответа перед заказом.";else rows.push([button("📍 Запросить другой ПВЗ","pvzreq:"+g.id+":"+(r?.seq||0))]);}rows.push([button("📦 Отправить штрихкод","code:"+g.id)],[homeKey(g)]);await say(uid,text,keyboard(...rows));
     await mutate(x=>{if(x?.id!==g.id||x.phase!=="drawn")return null;x.notified[uid]=true;return x;});
   }
   async function roster(g) {
@@ -234,6 +234,62 @@ export function makeBot({api,kv,enqueue,random=Math.random,owner=OWNER_ID}) {
     }
     return "✅ Запрос отправлен твоему Тайному Санте. Как только он пришлёт новый код, бот передаст его тебе.";
   }
+  const replaceKey=uid=>"santa:replace:"+uid;
+  const replacementRows=(g,r)=>keyboard([button("🟣 Адрес ПВЗ Wildberries","repaddr:"+g.id+":"+r.seq+"-wb"),button("🔵 Адрес ПВЗ Ozon","repaddr:"+g.id+":"+r.seq+"-oz")],[button("Отмена","repcancel:"+g.id+":"+r.seq)]);
+  async function changePickupAction(g,u,action,arg,reply){
+    const uid=u.id;if(!await isMember(g.group,uid)){await reply("Нет доступа");return;}
+    if(g.phase!=="drawn"){await reply("Недоступно");return;}
+    if(action==="pvzreq"){
+      const recipient=g.links?.[uid],previous=g.pvzChanges?.[uid];
+      if(!canChangePickup(g,uid)||previous?.status==="pending"||String(previous?.seq||0)!==arg||!await isMember(g.group,recipient)){await reply("Запрос недоступен или уже создан");return;}
+      const saved=await mutate(x=>{const old=x?.pvzChanges?.[uid];if(x?.id!==g.id||x.links?.[uid]!==recipient||!canChangePickup(x,uid)||old?.status==="pending"||String(old?.seq||0)!==arg||(old?.seq||0)>=1000)return null;x.pvzChanges=x.pvzChanges||{};x.pvzChanges[uid]={seq:(old?.seq||0)+1,recipient,status:"pending"};return x;});
+      if(!saved){await reply("Запрос недоступен или уже создан");return;}
+      const r=saved.pvzChanges[uid];let delivered=true;try{await say(recipient,"🎅 Твой Тайный Санта не может найти выбранный ПВЗ. Пожалуйста, укажи другой публичный пункт выдачи. Старый адрес останется до подтверждения.",keyboard([button("📍 Указать другой ПВЗ","pvzchange:"+g.id+":"+r.seq)],[button("Оставить прежний ПВЗ","repcancel:"+g.id+":"+r.seq)]));}catch{delivered=false;}
+      await reply(delivered?"Запрос отправлен":"Запрос сохранён; доставка не подтверждена");return mine(await get(),uid);
+    }
+    const giver=ownGiver(g,uid),r=pendingPickup(g,uid);
+    if(!r||!await isMember(g.group,giver)){await reply("Запрос уже неактуален");return;}
+    const [seq,detail]=String(arg||"").split("-");if(String(r.seq)!==seq){await reply("Запрос устарел");return;}
+    const key=replaceKey(uid),p=await kv.get(key,{consistent:true});
+    if(action==="pvzchange"){
+      if(detail){await reply("Запрос устарел");return;}
+      const next={game:g.id,seq:r.seq,step:"link"};
+      if(!(await kv.compareAndSwap(key,p,next,{ttl:1800})).ok){await reply("Шаг изменился");return;}
+      await reply("Другой ПВЗ");return say(uid,"Пришли официальную ссылку на другой ПВЗ или выбери площадку и отправь публичный адрес обычным текстом. Старый ПВЗ действует до подтверждения.\n\n"+pickupGuide,replacementRows(g,r));
+    }
+    if(action==="repcancel"){
+      if(detail){await reply("Запрос устарел");return;}
+      const saved=await mutate(x=>{const q=pendingPickup(x,uid);if(x?.id!==g.id||!q||q.seq!==r.seq||ownGiver(x,uid)!==giver)return null;x.pvzChanges[giver].status="cancelled";return x;});
+      if(!saved){await reply("Запрос уже неактуален");return;}
+      if(p?.game===g.id&&p.seq===r.seq)await kv.compareAndSwap(key,p,{game:g.id,seq:r.seq,step:"done"},{ttl:1});
+      await reply("Прежний ПВЗ сохранён");return experience.personalMenu(saved,uid);
+    }
+    if(p?.game!==g.id||p.seq!==r.seq){await reply("Открой запрос заново");return;}
+    if(action==="repaddr"){
+      if(!["wb","oz"].includes(detail)||p.step==="claimed"){await reply("Недоступно");return;}
+      if(!(await kv.compareAndSwap(key,p,{game:g.id,seq:r.seq,step:"address",marketplace:detail==="wb"?"Wildberries":"Ozon"},{ttl:1800})).ok){await reply("Шаг изменился");return;}
+      await reply("Адрес ПВЗ");return say(uid,"Вставь публичный адрес ПВЗ обычным текстом. Не домашний адрес, не телефон, не код.",keyboard([button("Отмена","repcancel:"+g.id+":"+r.seq)]));
+    }
+    if(action!=="repconfirm"||p.step!=="confirm"||String(p.mid)!==detail||(!p.link&&!p.delivery)){await reply("Подтверждение устарело");return;}
+    if(p.link&&!pickupLink(p.link)||p.delivery&&(!["Ozon","Wildberries"].includes(p.delivery.marketplace)||!parsePickupAddress(p.delivery.address))){await reply("ПВЗ недоступен");return;}
+    const claim={...p,step:"claimed"};if(!(await kv.compareAndSwap(key,p,claim,{ttl:1800})).ok){await reply("Уже обработано");return;}
+    const saved=await mutate(x=>{const q=pendingPickup(x,uid);if(x?.id!==g.id||!q||q.seq!==r.seq||ownGiver(x,uid)!==giver||pickupIdentity(x.members[uid])!==p.prior)return null;const m=x.members[uid];delete m.link;delete m.delivery;if(p.link)m.link=p.link;else m.delivery=p.delivery;x.pvzChanges[giver].status="completed";return x;});
+    await kv.compareAndSwap(key,claim,{game:g.id,seq:r.seq,step:"done"},{ttl:1});
+    if(!saved){await reply("ПВЗ уже нельзя изменить");return say(uid,"Прежний ПВЗ сохранён. Запрос устарел или подарок уже заказан.",keyboard([homeKey(g)]));}
+    let deliveryConfirmed=true;try{await say(giver,"📍 Получатель подтвердил другой ПВЗ. Открой назначение и проверь новый пункт перед заказом.",keyboard([button("🎁 Кому дарю","assignment:"+g.id)]));}catch{deliveryConfirmed=false;}
+    await reply("ПВЗ изменён");return say(uid,"✅ Новый ПВЗ сохранён."+(deliveryConfirmed?" Тайный Санта уведомлён.":" Доставка уведомления не подтверждена; Санта увидит новый ПВЗ в назначении."),keyboard([homeKey(g)]));
+  }
+  async function changePickupInput(g,u,m){
+    const key=replaceKey(u.id),p=await kv.get(key,{consistent:true});if(p?.game!==g.id||!["link","address","confirm","claimed"].includes(p.step))return false;
+    const r=pendingPickup(g,u.id),giver=ownGiver(g,u.id);if(!r||r.seq!==p.seq||!await isMember(g.group,u.id)||!await isMember(g.group,giver)){await kv.compareAndSwap(key,p,{game:g.id,seq:p.seq,step:"done"},{ttl:1});await say(u.id,"Запрос ПВЗ уже неактуален.");return true;}
+    if(p.step==="confirm"||p.step==="claimed"){await say(u.id,"Подтверди или отмени новый ПВЗ в сообщении выше.");return true;}
+    const link=p.step==="link"?pickupLink(m.text):null,address=p.step==="address"?parsePickupAddress(m.text):null;
+    if(!link&&!address){await say(u.id,p.step==="link"?"Пришли ссылку на ПВЗ Ozon/Wildberries или выбери площадку.":"Нужен публичный адрес ПВЗ обычным текстом.",replacementRows(g,r));return true;}
+    if(!Number.isSafeInteger(m.message_id)||m.message_id<=0)return true;
+    const next={game:g.id,seq:r.seq,step:"confirm",mid:m.message_id,prior:pickupIdentity(g.members[u.id]),...(link?{link}:{delivery:{marketplace:p.marketplace,address}})};
+    if(!(await kv.compareAndSwap(key,p,next,{ttl:1800})).ok)return true;
+    await say(u.id,"Проверь новый ПВЗ: "+(link||p.marketplace+"\n"+address)+"\nПодтверди, что это публичный пункт выдачи, а не домашний адрес. Бот ПВЗ не проверял.",keyboard([button("✅ Подтвердить ПВЗ","repconfirm:"+g.id+":"+r.seq+"-"+m.message_id)],[button("Отмена","repcancel:"+g.id+":"+r.seq)]));return true;
+  }
   async function callback(q) {
     const u=q.from;if(!u||u.is_bot)return;
     const reply=async text=>{try{await api.answerCallbackQuery({callback_query_id:q.id,text});}catch{}};
@@ -241,6 +297,7 @@ export function makeBot({api,kv,enqueue,random=Math.random,owner=OWNER_ID}) {
     const g=await get();
     if(await voting.handle(q,g,action,gameId,arg,reply))return;
     if(!g||g.id!==gameId){await reply("Игра уже неактуальна");return;}
+    if(["pvzreq","pvzchange","repaddr","repconfirm","repcancel"].includes(action)){if(q.message?.chat?.type!=="private"||q.message.chat.id!==u.id){await reply("Нет доступа");return;}return changePickupAction(g,u,action,arg,reply);}
     if(["addr","addrconfirm","addrcancel"].includes(action)){
       if(q.message?.chat?.type!=="private"||q.message.chat.id!==u.id||g.phase!=="open"||!await isMember(g.group,u.id)){await reply("Нет доступа");return;}
       const k="santa:join:"+u.id,p=await kv.get(k,{consistent:true});
@@ -265,7 +322,7 @@ export function makeBot({api,kv,enqueue,random=Math.random,owner=OWNER_ID}) {
       if(g.phase==="finished"||String(g.revision)!==arg){await reply("Игра изменилась. Повтори /del");return;}
       const done=await mutate(x=>{
         if(x?.id!==g.id||x.phase==="finished"||String(x.revision)!==arg||Object.keys(x.codeSending||{}).length)return null;
-        x.phase="finished";x.cancelled=true;x.members={};x.links={};x.notified={};x.sent={};x.received={};delete x.codeSending;delete x.codeRequests;delete x.ordered;delete x.thanks;delete x.thanksGroup;delete x.thankTo;delete x.thankUntil;delete x.reminders;delete x.reminderMuted;delete x.panelClaim;delete x.votes;delete x.options;delete x.pollClaim;return x;
+        x.phase="finished";x.cancelled=true;x.members={};x.links={};x.notified={};x.sent={};x.received={};delete x.codeSending;delete x.codeRequests;delete x.pvzChanges;delete x.ordered;delete x.thanks;delete x.thanksGroup;delete x.thankTo;delete x.thankUntil;delete x.reminders;delete x.reminderMuted;delete x.panelClaim;delete x.votes;delete x.options;delete x.pollClaim;return x;
       });
       if(!done){await reply("Состояние изменилось. Повтори /del");return;}
       await reply("Набор сброшен");
@@ -285,6 +342,7 @@ export function makeBot({api,kv,enqueue,random=Math.random,owner=OWNER_ID}) {
     if(q.message?.chat?.type!=="private"||q.message.chat.id!==u.id||g.phase!=="drawn"||!g.members[u.id]){await reply("Недоступно");return;}
     if(action==="newcode"){const result=await requestNewCode(g,u.id);await reply(result);return;}
     if(action==="code"){
+      const pendingReplace=await kv.get(replaceKey(u.id),{consistent:true});if(pendingReplace?.game===g.id)await kv.compareAndSwap(replaceKey(u.id),pendingReplace,{game:g.id,seq:pendingReplace.seq,step:"done"},{ttl:1});
       await kv.set("santa:code:"+u.id,{game:g.id},{ttl:1800});
       await reply("Готово");
       return say(u.id,(g.groupTitle?"🎄 "+g.groupTitle+"\n":"")+"Получатель: "+display(g.members[g.links[u.id]])+"\n\nПришли фото штрихкода или QR-кода "+(pickupMarketplace(g.members[g.links[u.id]])||marketplaceForLink(g.members[g.links[u.id]]?.link)||"маркетплейса")+" либо цифровой код выдачи. Только код получения подарка, не общий код для других заказов, не пароль, не код входа и не данные карты. Код может обновляться — при необходимости пришли новый. Перед передачей потребуется подтверждение.");
@@ -296,7 +354,7 @@ export function makeBot({api,kv,enqueue,random=Math.random,owner=OWNER_ID}) {
       await reply(updated?"Получение отмечено":"Уже отмечено");
       if(updated){try{await say(g.group,"🎁 "+display(updated.members[u.id])+" получил(а) подарок!");}catch{} if(updated.panel)await syncPanel({game:g.id});}
       if(updated&&Object.keys(updated.received).length===Object.keys(updated.members).length){
-        await mutate(x=>{if(x?.id!==g.id||Object.keys(x.received).length!==Object.keys(x.members).length)return null;x.phase="finished";x.thankTo=Object.fromEntries(Object.entries(x.links).map(([giver,recipient])=>[recipient,Number(giver)]));x.thankUntil=Date.now()+86400000;for(const p of Object.values(x.members)){delete p.link;delete p.delivery;delete p.wish;}x.links={};delete x.codeRequests;delete x.reminders;return x;});
+        await mutate(x=>{if(x?.id!==g.id||Object.keys(x.received).length!==Object.keys(x.members).length)return null;x.phase="finished";x.thankTo=Object.fromEntries(Object.entries(x.links).map(([giver,recipient])=>[recipient,Number(giver)]));x.thankUntil=Date.now()+86400000;for(const p of Object.values(x.members)){delete p.link;delete p.delivery;delete p.wish;}x.links={};delete x.codeRequests;delete x.pvzChanges;delete x.reminders;return x;});
         if(updated.panel)await syncPanel({game:g.id}); else await say(g.group,"🎉 Все подарки получены! Спасибо за игру.");
       }
       if(updated)try{await say(u.id,"🎁 Подарок получен! Хочешь поблагодарить своего Тайного Санту?",keyboard([button("💌 Поблагодарить Санту","thanks:"+g.id)],[button("💌 Спасибо в группу","thanksgroup:"+g.id)],[homeKey(g)]));}catch{}
@@ -407,6 +465,7 @@ export function makeBot({api,kv,enqueue,random=Math.random,owner=OWNER_ID}) {
       return savePickup(g,u,pending,link);
     }
     if(g?.phase==="drawn"&&g.members[u.id]){
+      if(await changePickupInput(g,u,m))return;
       const pending=await kv.get("santa:code:"+u.id,{consistent:true});
       if(pending?.game!==g.id)return mine(g,u.id);
       const photo=Array.isArray(m.photo)&&m.photo.length>0;
