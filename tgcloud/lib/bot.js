@@ -1,4 +1,4 @@
-import {pickupGuide,pickupHelpRows,addressRows,parsePickupAddress,pickupMarketplace,pickupAddressText} from "./pickupHelp.js";
+import {pickupGuide,addressRows,parsePickupAddress,pickupMarketplace,pickupAddressText} from "./pickupHelp.js";
 import {createVoting} from "./voting.js";
 import {createExperience,homeKey,ordered,progressText} from "./experience.js";
 import {MAX_MEMBERS,OWNER_ID,nameOf,pickupLink,marketplaceForLink,shuffledCycle,display,participant,freshGame} from "./game.js";
@@ -133,7 +133,7 @@ export function makeBot({api,kv,enqueue,random=Math.random,owner=OWNER_ID}) {
     if(!g||g.phase!=="open")return say(u.id,"Набор завершён. Если ты зарегистрирован, используй /mine.");
     if(!await isMember(g.group,u.id))return say(u.id,"Участвовать могут только участники группы. Попроси администратора проверить доступ бота.");
     await kv.set("santa:join:"+u.id,{game:g.id},{ttl:1800});
-    return say(u.id,"🎄 Привет, "+nameOf(u)+"!\nБюджет: "+g.budget+" ₽.\n\nШаг 1. Выбери пункт выдачи Ozon или Wildberries.\n\n"+pickupGuide+"\n\nШаг 2. При желании добавь пожелание к подарку.",keyboard(...pickupHelpRows(),...addressRows(g),[button("🎁 Добавить пожелание","wish:"+g.id)]));
+    return say(u.id,"🎄 Привет, "+nameOf(u)+"!\nБюджет: "+g.budget+" ₽.\n\nШаг 1. Выбери пункт выдачи Ozon или Wildberries.\n\n"+pickupGuide+"\n\nШаг 2. При желании добавь пожелание к подарку.",keyboard(...addressRows(g),[button("🎁 Добавить пожелание","wish:"+g.id)]));
   }
   const pickupIdentity=p=>p?JSON.stringify([p.link??null,p.delivery??null]):null;
   async function savePickup(g,u,pending,link,delivery=null){
@@ -253,7 +253,7 @@ export function makeBot({api,kv,enqueue,random=Math.random,owner=OWNER_ID}) {
       }
       if(p.step!=="addressConfirm"||String(p.mid)!==arg){await reply("Подтверждение устарело");return;}
       if(action==="addrcancel"){
-       await kv.compareAndSwap(k,p,{game:g.id,step:"link",...(typeof p.wish==="string"?{wish:p.wish}:{})},{ttl:1800});await reply("Отменено");return say(u.id,pickupGuide,keyboard(...pickupHelpRows(),...addressRows(g)));
+       await kv.compareAndSwap(k,p,{game:g.id,step:"link",...(typeof p.wish==="string"?{wish:p.wish}:{})},{ttl:1800});await reply("Отменено");return say(u.id,pickupGuide,keyboard(...addressRows(g)));
       }
       if(!parsePickupAddress(p.address)||!["Ozon","Wildberries"].includes(p.marketplace)){await reply("Адрес недоступен");return;}
       const claimed={...p,step:"claimed"};if(!(await kv.compareAndSwap(k,p,claimed,{ttl:1800})).ok){await reply("Уже обработано");return;}
@@ -401,7 +401,7 @@ export function makeBot({api,kv,enqueue,random=Math.random,owner=OWNER_ID}) {
       }
       if(pending.step==="addressConfirm"||pending.step==="claimed")return say(u.id,"Подтверди или отмени адрес в сообщении выше.");
       const link=pickupLink(m.text);
-      if(!link)return say(u.id,"Нужна HTTPS-ссылка на конкретный ПВЗ Ozon или Wildberries.\n\n"+pickupGuide,keyboard(...pickupHelpRows(),...addressRows(g)));
+      if(!link)return say(u.id,"Нужна HTTPS-ссылка на конкретный ПВЗ Ozon или Wildberries.\n\n"+pickupGuide,keyboard(...addressRows(g)));
       if(!await isMember(g.group,u.id))return say(u.id,"Нет доступа к группе.");
       return savePickup(g,u,pending,link);
     }

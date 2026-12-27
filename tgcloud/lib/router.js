@@ -11,7 +11,7 @@ const command=t=>(t||"").trim().split(/\s+/)[0].split("@")[0].toLowerCase();
 const titleOf=s=>String(s||"").replace(/[\r\n]/g," ").trim().slice(0,100);
 const keyboard=rows=>({inline_keyboard:rows});
 const helpKeyboard=()=>({keyboard:[[{text:"❔ Помощь"}]],resize_keyboard:true,is_persistent:true});
-const HELP="❔ Помощь Тайного Санты\n\nВ группе:\n/santa — начать голосование за бюджет (организатор; /santa 1500 добавляет вариант или обновляет текущую панель).\n/close — завершить набор и подтвердить жеребьёвку (организатор, минимум 3 участника).\n/status — ход игры.\n/del — сброс игры, только организатор и с подтверждением.\n/help — помощь. Сообщения с командами в группе автоматически удаляются, если у бота есть права.\n\nВ личном чате бота:\n/start — открыть бота или войти по ссылке из группы.\n/groups — выбрать игру, если их несколько.\n/menu — личное меню текущей игры.\n/mine — узнать своего получателя после жеребьёвки.\n/cancel — отменить участие до жеребьёвки.\n/newcode — запросить новый код получения, если подарок уже отправлен.\n/help — эта справка.\n\nКак играть:\n1. В группе нажмите «Стать Тайным Сантой», пришлите ссылку на ПВЗ Ozon или Wildberries.\n2. После жеребьёвки откройте «Кого дарю», закажите подарок и передайте код через бота.\n3. Получив подарок, отметьте получение. Кто ваш Санта — остаётся тайной.";
+const HELP="❔ Помощь Тайного Санты\n\nВ группе:\n/santa — начать голосование за бюджет (организатор; /santa 1500 добавляет вариант или обновляет текущую панель).\n/close — завершить набор и подтвердить жеребьёвку (организатор, минимум 3 участника).\n/status — ход игры.\n/del — сброс игры, только организатор и с подтверждением.\n/help — помощь. Сообщения с командами в группе автоматически удаляются, если у бота есть права.\n\nВ личном чате бота:\n/start — открыть бота или войти по ссылке из группы.\n/groups — выбрать игру, если их несколько.\n/menu — личное меню текущей игры.\n/mine — узнать своего получателя после жеребьёвки.\n/cancel — отменить участие до жеребьёвки.\n/newcode — запросить новый код получения, если подарок уже отправлен.\n/help — эта справка.\n\nКак играть:\n1. В группе нажмите «Стать Тайным Сантой», пришлите ссылку или публичный адрес ПВЗ Ozon или Wildberries.\n2. После жеребьёвки откройте «Кого дарю», закажите подарок и передайте код через бота.\n3. Получив подарок, отметьте получение. Кто ваш Санта — остаётся тайной.";
 export function makeRouter({api,kv,enqueue,random=Math.random}){
  const get=k=>kv.get(k,{consistent:true});
  const legacy=()=>get(LEGACY);
@@ -89,13 +89,15 @@ export function makeRouter({api,kv,enqueue,random=Math.random}){
    const id=String(route.group).slice(4),mid=route.game.panel||route.game.pollMessage;
    if(/^\d+$/.test(id)&&Number.isSafeInteger(mid)&&mid>0)url='https://t.me/c/'+id+'/'+mid;
   }
-  const first=params.text.split('\n')[0],hasTitle=first===title||first.endsWith(' '+title),text=(hasTitle?'':'Группа: '+title+'\n\n')+params.text;
-  if(!url)return {...params,text};
-  if(!params.reply_markup||Array.isArray(params.reply_markup.inline_keyboard)){
-   const rows=params.reply_markup?.inline_keyboard||[];
-   return {...params,text,reply_markup:{inline_keyboard:[...rows,[{text:'Открыть группу',url}]]}};
-  }
-  return {...params,text:text+'\n\nГруппа: '+url,link_preview_options:{is_disabled:true}};
+  const first=params.text.split('\n')[0],rest=params.text.slice(first.length);
+  const storedTitle=titleOf(route.game.groupTitle);
+  // Recognize only our own header formats, never text supplied by an individual member.
+  const prefix=['🎄 ','🔔 Тайный Санта · ','Группа: '].find(p=>first===p+title||(storedTitle&&first===p+storedTitle));
+  if(!url)return {...params,text:prefix?prefix+title+rest:'Группа: '+title+'\n\n'+params.text};
+  const esc=v=>String(v).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+  const anchor='<a href="'+esc(url)+'">'+esc(title)+'</a>';
+  const text=prefix?esc(prefix)+anchor+esc(rest):'Группа: '+anchor+'\n\n'+esc(params.text);
+  return {...params,text,parse_mode:'HTML',link_preview_options:{is_disabled:true}};
  }
  function scopedApi(route){
   const gid=route.game?.id;
