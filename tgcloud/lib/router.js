@@ -11,8 +11,8 @@ const groupChat=c=>c&&["group","supergroup"].includes(c.type)&&validGroup(c.id);
 const command=t=>(t||"").trim().split(/\s+/)[0].split("@")[0].toLowerCase();
 const titleOf=s=>String(s||"").replace(/[\r\n]/g," ").trim().slice(0,100);
 const keyboard=rows=>({inline_keyboard:rows});
-const commands=new Map([["🏠 Моё меню","/menu"],["🎄 Мои игры","/groups"],["🎁 Кому дарю","/mine"],["🔄 Новый код","/newcode"],["❌ Отменить участие","/cancel"],["❔ Помощь","/help"]]);
-const helpKeyboard=()=>({keyboard:[[...Array.from(commands.keys()).slice(0,2).map(text=>({text}))],[...Array.from(commands.keys()).slice(2,4).map(text=>({text}))],[...Array.from(commands.keys()).slice(4,6).map(text=>({text}))]],resize_keyboard:true,is_persistent:true,one_time_keyboard:false});
+const commands=new Map([["🏠 Моё меню","/menu"],["🎄 Мои игры","/groups"],["🎁 Кому дарю","/mine"],["❔ Помощь","/help"]]);
+const helpKeyboard=()=>({keyboard:[[...Array.from(commands.keys()).slice(0,2).map(text=>({text}))],[...Array.from(commands.keys()).slice(2,4).map(text=>({text}))]],resize_keyboard:true,is_persistent:true,one_time_keyboard:false});
 const HELP="❔ Помощь Тайного Санты\n\nВ группе:\n/santa — начать голосование за бюджет (организатор; /santa 1500 добавляет вариант или обновляет текущую панель).\n/close — завершить набор и подтвердить жеребьёвку (организатор, минимум 3 участника).\n/status — ход игры.\n/del — сброс игры, только организатор и с подтверждением.\n/help — помощь. Сообщения с командами в группе автоматически удаляются, если у бота есть права.\n\nВ личном чате бота:\n/start — открыть бота или войти по ссылке из группы.\n/groups — выбрать игру, если их несколько.\n/menu — личное меню текущей игры.\n/mine — узнать своего получателя после жеребьёвки.\n/cancel — отменить участие до жеребьёвки с подтверждением.\n/newcode — запросить новый код получения, если подарок уже отправлен.\n/help — эта справка.\n\nКак играть:\n1. В группе нажмите «Стать Тайным Сантой», пришлите ссылку или публичный адрес ПВЗ Ozon или Wildberries.\n2. После жеребьёвки откройте «Кого дарю», закажите подарок и передайте код через бота.\n3. Получив подарок, отметьте получение. Кто ваш Санта — остаётся тайной.";
 export function makeRouter({api,kv,enqueue,random=Math.random}){
  const get=k=>kv.get(k,{consistent:true});
@@ -154,7 +154,7 @@ export function makeRouter({api,kv,enqueue,random=Math.random}){
  }
  async function installHelpKeyboard(uid,announce=true){
   const k="santa:helpKeyboard:"+uid;
-  try{const old=await get(k);if(old?.version===2)return;if(!(await kv.compareAndSwap(k,old,{installed:true,version:2})).ok)return;if(announce)await api.sendMessage({chat_id:uid,text:"Команды доступны в нижнем меню.",reply_markup:helpKeyboard()});}catch{/* /help always reoffers the keyboard; no automatic retry */}
+  try{const old=await get(k);if(old?.version===3)return;if(!(await kv.compareAndSwap(k,old,{installed:true,version:3})).ok)return;if(announce)await api.sendMessage({chat_id:uid,text:"Команды доступны в нижнем меню.",reply_markup:helpKeyboard()});}catch{/* /help always reoffers the keyboard; no automatic retry */}
  }
  async function help(uid){await installHelpKeyboard(uid,false);return api.sendMessage({chat_id:uid,text:HELP+"\n\n"+pickupGuide+"\n\nКарта Ozon: https://www.ozon.ru/geo/\nСправка WB: https://www.wildberries.ru/services/voprosy-i-otvety\n\nВернуться в личное меню: /menu.",link_preview_options:{is_disabled:true},reply_markup:helpKeyboard()});}
  async function listGames(uid,more=false,q=null){
@@ -212,7 +212,11 @@ export function makeRouter({api,kv,enqueue,random=Math.random}){
    return make(route,m.from?.id,m.chat.title).message(m);
   }
   const u=m.from;if(m.chat.type!=="private"||!validUser(u?.id)||u.is_bot||m.chat.id!==u.id)return;
-  const uid=u.id,shortcut=commands.get(String(m.text||"").trim());if(shortcut)m={...m,text:shortcut};const c=command(m.text);
+  const uid=u.id,raw=String(m.text||"").trim();
+  if(raw==="🔄 Новый код"||raw==="❌ Отменить участие"){
+   await installHelpKeyboard(uid,false);return api.sendMessage({chat_id:uid,text:"Кнопки нижнего меню обновлены. Открой «Моё меню» для действий в игре.",reply_markup:helpKeyboard()});
+  }
+  const shortcut=commands.get(raw);if(shortcut)m={...m,text:shortcut};const c=command(m.text);
   if(c==="/help")return help(uid);
   if(["/start","/menu","/groups"].includes(c))await installHelpKeyboard(uid);
   if(c==="/groups")return listGames(uid);
