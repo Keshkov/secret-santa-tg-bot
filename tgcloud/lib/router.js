@@ -1,3 +1,4 @@
+import {pickupGuide} from "./pickupHelp.js";
 // Route every update/task to an isolated group game. Legacy game remains in its original key.
 import {makeBot} from "./bot.js";
 const LEGACY="santa:game";
@@ -139,7 +140,7 @@ export function makeRouter({api,kv,enqueue,random=Math.random}){
   const k="santa:helpKeyboard:"+uid;
   try{if(!await kv.add(k,{installed:true}))return;await api.sendMessage({chat_id:uid,text:"Кнопка «Помощь» доступна в нижнем меню.",reply_markup:helpKeyboard()});}catch{/* /help always reoffers the keyboard; no automatic retry */}
  }
- async function help(uid){return api.sendMessage({chat_id:uid,text:HELP+"\n\nВернуться в личное меню: /menu.",reply_markup:helpKeyboard()});}
+ async function help(uid){return api.sendMessage({chat_id:uid,text:HELP+"\n\n"+pickupGuide+"\n\nКарта Ozon: https://www.ozon.ru/geo/\nСправка WB: https://www.wildberries.ru/services/voprosy-i-otvety\n\nВернуться в личное меню: /menu.",link_preview_options:{is_disabled:true},reply_markup:helpKeyboard()});}
  async function listGames(uid,more=false){
   let cursor=null;
   if(more)cursor=await get("santa:groupsCursor:"+uid);

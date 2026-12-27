@@ -1,3 +1,4 @@
+import {pickupGuide,pickupHelpRows,addressRows,pickupMarketplace,pickupAddressText} from "./pickupHelp.js";
 import {marketplaceForLink} from "./game.js";
 const button=(text,callback_data)=>({text,callback_data});
 const keyboard=(...rows)=>({inline_keyboard:rows});
@@ -64,9 +65,9 @@ export function createExperience({api,kv,enqueue,get,mutate,say,syncPanel,startJ
       if(pending?.game!==g.id||pending.step!=="wish"){await reply("Неактуально");return true;}
       if(pending.editing){await mutate(x=>{if(x?.id!==g.id||x.phase!=="open"||!x.members[uid])return null;delete x.members[uid].wish;return x;});await kv.delete("santa:join:"+uid);await reply("Готово");await personalMenu(await get(),uid);return true;}
       await kv.set("santa:join:"+uid,{game:g.id,step:"link",wish:""},{ttl:1800});
-      await reply("Готово");await say(uid,"📍 Пришли ссылку на свой ПВЗ Ozon или Wildberries.");return true;
+      await reply("Готово");await say(uid,pickupGuide,keyboard(...pickupHelpRows(),...addressRows(g)));return true;
     }
-    if(action==="pvz"&&g.members[uid]&&g.phase!=="finished"){await reply("Твой ПВЗ");await say(uid,"📍 "+(marketplaceForLink(g.members[uid].link)||"ПВЗ")+": "+g.members[uid].link,keyboard([homeKey(g)]));return true;}
+    if(action==="pvz"&&g.members[uid]&&g.phase!=="finished"){await reply("Твой ПВЗ");await say(uid,"📍 "+(pickupMarketplace(g.members[uid])||marketplaceForLink(g.members[uid].link)||"ПВЗ")+": "+(pickupAddressText(g.members[uid])||g.members[uid].link),keyboard([homeKey(g)]));return true;}
     if(action==="editpvz"&&g.phase==="open"&&g.members[uid]){await reply("Укажи новый ПВЗ");await startJoin(g,u);return true;}
     if(action==="leave"&&g.phase==="open"&&g.members[uid]){await reply("Отмена участия");await cancelMember(g,uid);return true;}
     if((action==="thanks"||action==="thanksgroup")&&g.members[uid]){
@@ -117,7 +118,7 @@ export function createExperience({api,kv,enqueue,get,mutate,say,syncPanel,startJ
       return true;
     }
     await kv.set("santa:join:"+uid,{game:g.id,step:"link",wish},{ttl:1800});
-    await say(uid,"✅ Пожелания сохранены. Теперь пришли ссылку на ПВЗ Ozon или Wildberries.");return true;
+    await say(uid,"Пожелание сохранено. Теперь пришли ссылку на ПВЗ.\n\n"+pickupGuide,keyboard(...pickupHelpRows(),...addressRows(g)));return true;
   }
   async function reminderTick({game=null,cursor=0,day=null}={}) {
     const g=await get();
