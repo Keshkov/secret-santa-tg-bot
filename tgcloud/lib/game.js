@@ -19,8 +19,26 @@ export function pickupLink(input) {
 export function ozonLink(input) { return marketplaceForLink(input)==="Ozon"?pickupLink(input):null; }
 export function shuffledCycle(ids, random=Math.random) {
   if (ids.length < 3 || new Set(ids).size !== ids.length) throw Error("not enough distinct participants");
-  const a=ids.slice();
-  for(let i=a.length-1;i>0;i--) { const j=Math.floor(random()*(i+1)); [a[i],a[j]]=[a[j],a[i]]; }
+  // Fix one anchor: every directed cycle has exactly one such representation.
+  // For 4+ members, exclude only the input-order cycle, not its reverse.
+  // While the prefix still matches, the identity branch has (k-1)!-1
+  // completions; every other branch has (k-1)! completions. Sample accordingly.
+  // No rejection loop, including with a deterministic test RNG.
+  const a=[ids[0]],rest=ids.slice(1);
+  let matches=ids.length>=4;
+  while(rest.length){
+    const k=rest.length;let j=0;
+    if(k>1){
+      const r=random();
+      if(matches){
+        let f=1;for(let i=2;i<k;i++)f*=i;
+        const p=(f-1)/(k*f-1);
+        j=r<p?0:1+Math.min(k-2,Math.floor((r-p)/(1-p)*(k-1)));
+      }else j=Math.floor(r*k);
+    }
+    if(j!==0)matches=false;
+    a.push(rest.splice(j,1)[0]);
+  }
   return Object.fromEntries(a.map((id,i)=>[id,a[(i+1)%a.length]]));
 }
 export function display(p) { return p.name + (p.username ? " (@"+p.username+")" : ""); }
